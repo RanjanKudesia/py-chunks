@@ -32,16 +32,20 @@ def char_split(text: str, counter: TokenCounter, budget: int) -> list[str]:
     parts: list[str] = []
     rest = text
     while rest:
-        if counter(rest) <= budget:
+        # Gallop for an upper bound first: probing ``rest[:mid]`` costs a
+        # tokenisation of ``mid`` characters, so both a whole-remainder
+        # "does it fit?" check and a bisection started at ``len(rest)`` would
+        # tokenise the full remainder on every iteration — O(parts x len),
+        # measured at 740s vs 4s on a 180k-char run under a pure-JS
+        # tokenizer's twin of this code. Doubling out from ``budget`` keeps
+        # every probe within ~2x the final cut, and the gallop itself proves
+        # the tail fits when it reaches the end under budget.
+        hi = min(max(budget, 16), len(rest))
+        while hi < len(rest) and counter(rest[:hi]) <= budget:
+            hi = min(hi * 2, len(rest))
+        if hi == len(rest) and counter(rest) <= budget:
             parts.append(rest)
             break
-        # Gallop for an upper bound first: probing ``rest[:mid]`` costs a
-        # tokenisation of ``mid`` characters, so starting the bisection at
-        # ``len(rest)`` makes the first probes tokenise the whole remainder.
-        # Doubling out from ``budget`` keeps every probe within ~2x the cut.
-        hi = min(max(budget, 16), len(rest) - 1)
-        while hi < len(rest) - 1 and counter(rest[:hi]) <= budget:
-            hi = min(hi * 2, len(rest) - 1)
         lo = 1
         best = 1
         while lo <= hi:
@@ -61,10 +65,16 @@ def tail_tokens(text: str, counter: TokenCounter, want: int) -> str:
     (bounded by the whole text). Bisected on the suffix length."""
     if want <= 0 or not text:
         return ""
-    if counter(text) <= want:
+    # Gallop out from a suffix sized like the ask before bisecting: a
+    # bisection over the whole text tokenises half of it on the first probe,
+    # which is the same O(len)-per-call shape char_split had to shed.
+    hi = min(max(want, 16), len(text))
+    while hi < len(text) and counter(text[len(text) - hi :]) < want:
+        hi = min(hi * 2, len(text))
+    if hi == len(text) and counter(text) <= want:
         return text
-    lo, hi = 1, len(text)
-    best = len(text)
+    lo = 1
+    best = hi
     while lo <= hi:
         mid = (lo + hi) // 2
         if counter(text[len(text) - mid :]) >= want:
