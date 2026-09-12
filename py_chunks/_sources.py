@@ -906,3 +906,37 @@ def get_markdown(
         )
 
     raise TypeError(f"Unsupported source type: {type(source).__name__}")
+
+
+def chunk_text(
+    text: str,
+    *,
+    mode: str = "default",
+    window_size: int = 3,
+    overlap: int = 1,
+    sentences_per_chunk: int = 3,
+    paragraphs_per_page: int = 15,
+) -> "list[dict]":
+    """Chunk a bare string — no file, no extension, no format detection.
+
+    ``get_chunks("some prose")`` raises ``FileNotFoundError`` quoting the prose
+    back, because a path-taking API must never guess that a string "looks like
+    text" (a filename is also a string). This is the explicit spelling: the
+    text goes through the plain-text pipeline exactly as a ``.txt`` file's
+    bytes would, so every mode, cap and metadata key matches ``.txt``
+    behaviour — and ``fit_tokens`` composes on top for a token budget.
+
+        >>> py_chunks.chunk_text("One paragraph.\\n\\nAnother.")
+        [{'content': 'One paragraph.', ...}, ...]
+    """
+    if not isinstance(text, str):
+        raise TypeError(f"chunk_text takes a str, got {type(text).__name__}")
+    return get_chunks_from_bytes(
+        text.encode("utf-8"),
+        "text.txt",
+        mode=mode,
+        window_size=window_size,
+        overlap=overlap,
+        sentences_per_chunk=sentences_per_chunk,
+        paragraphs_per_page=paragraphs_per_page,
+    )

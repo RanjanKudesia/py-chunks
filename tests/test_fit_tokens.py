@@ -1,6 +1,6 @@
 """Tests for `fit_tokens` — the token-budget layer (TECH_DEBT C1).
 
-The guarantee under test is the one semchunk offers and chunk-engine did not:
+The guarantee under test:
 **no chunk exceeds the budget**. The thing that must NOT be traded away for it is
 the structural metadata that makes a retrieved chunk interpretable — so the
 tabular case is asserted explicitly, because careless merging is exactly what
@@ -199,8 +199,14 @@ class TestOptionValidation:
             assert fit_tokens([chunk("a b")], words, 10, oversize=oversize)
 
     def test_a_non_callable_counter_is_rejected(self):
-        with pytest.raises(ValueError, match="counter must be callable"):
+        # 0.6.4: a STRING is now a valid counter — a tokenizer/model name to
+        # resolve — so garbage strings fail with the resolution error naming
+        # what was tried, and only genuinely un-coercible values (no call, no
+        # .encode, not a name) get the type rejection.
+        with pytest.raises(ValueError, match="could not resolve"):
             fit_tokens([chunk("x")], "nope", 10)
+        with pytest.raises(ValueError, match="counter must be"):
+            fit_tokens([chunk("x")], 12345, 10)
 
     def test_union_does_not_duplicate_an_equal_list_value(self):
         src = [chunk("a", tags=["x"]), chunk("b", tags=["x"])]

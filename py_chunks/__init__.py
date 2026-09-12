@@ -33,8 +33,10 @@ from .chunkers.xlsx import chunk_xlsx, stream_chunk_xlsx
 
 # Routing tables re-exported for introspection (tests rely on _MD_DISPATCH).
 from .fit import fit_tokens
+from .tokens import coerce_counter
 from ._dispatch import _DISPATCH, _MD_DISPATCH  # pylint: disable=unused-import
 from ._sources import (
+    chunk_text,
     ChunksResult,
     MarkdownResult,
     get_chunks,
@@ -73,6 +75,8 @@ __all__ = [
     "__version__",
     # Token fitting (parity-exempt — see py_chunks/fit.py)
     "fit_tokens",
+    "coerce_counter",
+    "chunk_text",
     # Result types
     "ChunksResult",
     "MarkdownResult",

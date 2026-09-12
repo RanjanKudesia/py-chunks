@@ -15,7 +15,8 @@ byte-identical contract, and it says so here rather than pretending otherwise.
 
 What it buys you
 ----------------
-semchunk guarantees "0 chunks over budget" but only ever sees a ``str``. Running
+Pure-text chunkers can promise "0 chunks over budget" because they only
+ever see a ``str``. Running
 this over ``get_chunks()`` output gives the same guarantee on all 36 formats,
 while keeping ``content_type`` and ``metadata`` — including the repeated table
 headers that make a retrieved row interpretable.
@@ -32,7 +33,10 @@ just a counter and a budget only ever *splits* what is over budget.
 from __future__ import annotations
 
 import re
-from typing import Callable, Iterable, Literal
+from typing import Any, Callable, Iterable, Literal
+
+from ._fit_split import char_split, with_overlap
+from .tokens import coerce_counter
 
 __all__ = ["fit_tokens"]
 
@@ -105,11 +109,13 @@ def _merge_meta(a: dict, b: dict, how: str) -> dict:
     return merged
 
 
-def fit_tokens(
+def fit_tokens(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     chunks: Iterable[dict],
-    counter: TokenCounter,
+    counter: TokenCounter | Any,
     budget: int,
     *,
+    overlap: int | float = 0,
+    tokenizer_kwargs: dict | None = None,
     min_tokens: int = 0,
     merge: Literal["forward", "none"] = "forward",
     split: Literal["sentence", "paragraph", "hard"] = "sentence",
@@ -123,8 +129,24 @@ def fit_tokens(
     Args:
         chunks: output of ``get_chunks`` (or any ``{content, content_type,
             metadata}`` sequence).
-        counter: ``str -> int``. Any tokenizer: tiktoken, HuggingFace, custom.
-        budget: maximum tokens per returned chunk.
+        counter: a ``str -> int`` callable — or a tiktoken ``Encoding``, a
+            HuggingFace tokenizer, or a model/encoding name string
+            (``"cl100k_base"``, ``"gpt-4"``, a HF id); anything non-callable is
+            coerced via :func:`py_chunks.tokens.coerce_counter`.
+        budget: maximum tokens per returned chunk. Holds for EVERY returned
+            chunk, including whitespace-free text (CJK prose, URLs, base64):
+            the split ladder bottoms out at a character-level bisection, so
+            ``oversize="split"`` can no longer silently emit an indivisible
+            run over budget.
+        overlap: tokens shared between consecutive PARTS OF A SPLIT CHUNK —
+            an ``int`` token count or a fraction ``0 < f < 1`` of `budget`.
+            Deliberately scoped to within one engine chunk: overlapping across
+            two chunks would smear their metadata and structural boundaries.
+            Overlapped parts still respect `budget`, by construction and
+            verification.
+        tokenizer_kwargs: forwarded to the tokenizer's ``encode`` when
+            `counter` is coerced (e.g. ``{"add_special_tokens": False}``,
+            which is already the HuggingFace default here).
         min_tokens: merge chunks below this into the next one. ``0`` disables.
         merge: ``"forward"`` joins an undersized chunk into the one after it;
             ``"none"`` leaves short chunks alone.
@@ -143,7 +165,9 @@ def fit_tokens(
     Returns:
         A new list. Inputs are not mutated.
     """
+    counter = coerce_counter(counter, tokenizer_kwargs)
     _validate(counter, budget, min_tokens, merge, split, merge_metadata, oversize)
+    overlap_tokens = _resolve_overlap(overlap, budget)
 
     items = [dict(c) for c in chunks]
     if not items:
@@ -166,8 +190,21 @@ def fit_tokens(
     # ---- pass 2: split whatever is over budget ---------------------------
     out: list[dict] = []
     for c in merged:
-        out.extend(_refit_one(c, counter, budget, split, oversize))
+        out.extend(_refit_one(c, counter, budget, split, oversize, overlap_tokens))
     return out
+
+
+def _resolve_overlap(overlap: int | float, budget: int) -> int:
+    """An ``int`` token count, or a fraction of the budget; always < budget."""
+    if isinstance(overlap, bool) or overlap < 0:
+        raise ValueError(f"overlap must be >= 0, got {overlap!r}")
+    if isinstance(overlap, float):
+        if not 0 <= overlap < 1:
+            raise ValueError("a fractional overlap must satisfy 0 <= overlap < 1")
+        overlap = int(budget * overlap)
+    if overlap >= budget:
+        raise ValueError(f"overlap ({overlap}) must be smaller than budget ({budget})")
+    return int(overlap)
 
 
 def _validate(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -235,12 +272,13 @@ def _merge_forward(  # pylint: disable=too-many-arguments,too-many-positional-ar
     return merged
 
 
-def _refit_one(
+def _refit_one(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     c: dict,
     counter: TokenCounter,
     budget: int,
     split: str,
     oversize: str,
+    overlap_tokens: int = 0,
 ) -> list[dict]:
     """Pass 2 — `c` unchanged when it already fits, otherwise its split parts."""
     text = c.get("content") or ""
@@ -252,16 +290,28 @@ def _refit_one(
             f"oversize='error' (content_type={c.get('content_type')!r})"
         )
 
-    pieces = _pack(_split_text(text, split), counter, budget, " ")
+    # When parts will carry an overlap prefix, they must be built against a
+    # reduced budget so the combined part still fits the caller's.
+    fit_budget = budget - overlap_tokens if overlap_tokens else budget
+    pieces = _pack(_split_text(text, split), counter, fit_budget, " ")
     # A single piece can still exceed the budget (one very long sentence, or a
     # table row that must not be cut mid-record). Fall back to a coarser split
-    # for those rather than emitting something over budget.
+    # for those rather than emitting something over budget — and below
+    # whitespace, to a character-level bisection: `str.split()` on
+    # whitespace-free text (CJK, URLs, base64) returns the run whole, which is
+    # exactly how the budget guarantee used to fail silently (G-A).
     final: list[str] = []
     for piece in pieces:
-        if counter(piece) <= budget:
+        if counter(piece) <= fit_budget:
             final.append(piece)
-        else:
-            final.extend(_pack(_split_text(piece, "hard"), counter, budget, " "))
+            continue
+        for hard in _pack(_split_text(piece, "hard"), counter, fit_budget, " "):
+            if counter(hard) <= fit_budget:
+                final.append(hard)
+            else:
+                final.extend(char_split(hard, counter, fit_budget))
+    if overlap_tokens:
+        final = with_overlap(final, counter, budget, overlap_tokens)
 
     out: list[dict] = []
     for i, piece in enumerate(final):
