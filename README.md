@@ -86,7 +86,16 @@ get_chunks(
 stream_chunks(source, *, filename=None, mode="default", ...) -> Iterator[dict]
 
 get_markdown(source, *, filename=None, list_images=False) -> str | MarkdownResult
+
+get_json(source, *, filename=None) -> dict   # .docx / .docm / .dotx / .dotm
 ```
+
+`get_json` returns the document as structured data — typed blocks in reading
+order, table cells with `rowspan` / `colspan`, formatting spans and links, list
+markers, comments, footnotes, headers, footers and properties — for storing
+tables, headings or comments however you like.
+[Structured JSON](https://www.chunkengine.dev/docs/structured-json) ·
+[JSON Schema](https://www.chunkengine.dev/schema/document-1.json)
 
 ## Images
 
