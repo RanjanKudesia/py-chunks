@@ -77,7 +77,8 @@ pub(super) fn docx_heading_level(style: Option<&str>, outline: Option<u32>) -> O
             }
         }
     }
-    outline.map(|n| n + 1)
+    // outlineLvl 9 is the spec's "body text", not a tenth heading level.
+    outline.filter(|n| *n < 9).map(|n| n + 1)
 }
 
 /// Kind of block emitted by [`parse_docx_blocks`].
@@ -160,4 +161,8 @@ pub(super) struct DocxBlock {
     /// body is only an altChunk produced no blocks at all and every mode
     /// returned 0 chunks, with no error.
     pub alt_chunk_rid: Option<String>,
+    /// Structure for the JSON document only; the chunking modes never read it.
+    /// Boxed and `None` unless requested: inline, it grew every block by ~200
+    /// bytes, and every move and clone of a block paid for it.
+    pub rich: Option<Box<super::rich::Rich>>,
 }

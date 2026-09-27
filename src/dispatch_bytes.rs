@@ -79,6 +79,13 @@ fn get_markdown_from_bytes(py: Python<'_>, data: &[u8], filename: &str) -> PyRes
         .map_err(to_py_err)
 }
 
+/// The structured document (`chunk-engine/document@1`) as compact JSON.
+#[pyfunction]
+fn get_json_from_bytes(py: Python<'_>, data: &[u8], filename: &str) -> PyResult<String> {
+    py.allow_threads(|| chunks_rs::get_json_from_bytes(data, filename))
+        .map_err(to_py_err)
+}
+
 /// Markdown plus extracted images for any supported extension.
 #[pyfunction]
 fn get_markdown_with_images_from_bytes(
@@ -144,6 +151,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_chunks_from_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(get_chunks_with_images_from_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(get_markdown_from_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(get_json_from_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(get_markdown_with_images_from_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_csv_from_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(csv_to_markdown_from_bytes, m)?)?;

@@ -1,13 +1,13 @@
 use crate::entities::read_event_folding_entities;
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
 use quick_xml::events::Event as XmlEvent;
 use quick_xml::Reader as XmlReader;
 use zip::ZipArchive;
 
 use super::common::{
-    docx_heading_level, image_hash_name, image_placeholder, parse_docx_blocks,
+    docx_heading_level, image_placeholder, parse_docx_blocks,
     parse_rels_xml_images, DocxBlock, DocxBlockKind,
 };
 use super::structural::{extract_notes_map, read_zip_entry};
@@ -179,7 +179,7 @@ fn parse_numbering_xml(xml: &str) -> HashMap<u32, bool> {
 // ── _rels/document.xml.rels parser ───────────────────────────────────────────
 
 /// Parse `word/_rels/document.xml.rels` and return hyperlink map plus header paths.
-fn parse_rels_xml(xml: &str) -> (HashMap<String, String>, Vec<String>) {
+pub(super) fn parse_rels_xml(xml: &str) -> (HashMap<String, String>, Vec<String>) {
     let mut hyperlinks = HashMap::new();
     let mut header_paths: Vec<String> = Vec::new();
     let mut reader = XmlReader::from_str(xml);
@@ -304,7 +304,7 @@ fn blocks_to_markdown(
     let mut out = String::new();
     let mut footnote_queue: Vec<(String, String)> = Vec::new();
     // Counter per (num_id, list_level) for ordered lists.
-    let mut list_counters: HashMap<(u32, u8), usize> = HashMap::new();
+    let mut list_counters = super::md_list::MdList::default();
     let mut prev_was_list = false;
 
     for block in blocks {
@@ -317,6 +317,11 @@ fn blocks_to_markdown(
                     out.push('\n');
                     out.push_str(block.text.trim());
                     out.push_str("\n\n");
+                }
+                // A pipe table cannot hold a picture: its cells' images follow
+                // it, in order, as the chunk modes emit them.
+                for (_, alt) in super::image_list::image_slots(block) {
+                    out.push_str(&format!("{}\n\n", image_placeholder(alt.as_deref())));
                 }
                 list_counters.clear();
                 prev_was_list = false;
@@ -380,11 +385,11 @@ fn blocks_to_markdown(
                     if !text.is_empty() {
                         out.push_str(&format!("{}\n\n", text));
                     }
-                    let placeholder = image_placeholder(block.image_alt.as_deref());
-                    out.push_str(&format!("{}\n\n", placeholder));
+                    for (_, alt) in super::image_list::image_slots(block) {
+                        out.push_str(&format!("{}\n\n", image_placeholder(alt.as_deref())));
+                    }
                     prev_was_list = false;
                 } else if block.is_list {
-                    let indent = "  ".repeat(block.list_level as usize);
                     // Primary: num_id → numbering.xml lookup.
                     // Fallback: infer from style name when num_id is absent
                     // (python-docx and some templates omit inline <w:numPr>).
@@ -401,14 +406,7 @@ fn blocks_to_markdown(
                             s.contains("number") && !s.contains("unnumber")
                         });
 
-                    if is_ordered {
-                        let key = (block.num_id.unwrap_or(0), block.list_level);
-                        let counter = list_counters.entry(key).or_insert(0);
-                        *counter += 1;
-                        out.push_str(&format!("{}{}. {}\n", indent, counter, text));
-                    } else {
-                        out.push_str(&format!("{}- {}\n", indent, text));
-                    }
+                    out.push_str(&list_counters.line(block.num_id.unwrap_or(0), block.list_level, is_ordered, &text));
                     prev_was_list = true;
                 } else {
                     if prev_was_list {
@@ -477,7 +475,7 @@ fn blocks_to_markdown_with_images(
 ) -> String {
     let mut out = String::new();
     let mut footnote_queue: Vec<(String, String)> = Vec::new();
-    let mut list_counters: HashMap<(u32, u8), usize> = HashMap::new();
+    let mut list_counters = super::md_list::MdList::default();
     let mut prev_was_list = false;
 
     for block in blocks {
@@ -490,6 +488,17 @@ fn blocks_to_markdown_with_images(
                     out.push('\n');
                     out.push_str(block.text.trim());
                     out.push_str("\n\n");
+                }
+                // A pipe table cannot hold a picture: its cells' images follow
+                // it, in order, as the chunk modes emit them.
+                for (rid, alt) in super::image_list::image_slots(block) {
+                    let name = rid.as_deref().and_then(|rid| {
+                        super::image_list::extract_named(rid, image_rids_map, archive, image_out)
+                    });
+                    match name {
+                        Some(name) => out.push_str(&format!("![]({name})\n\n")),
+                        None => out.push_str(&format!("{}\n\n", image_placeholder(alt.as_deref()))),
+                    }
                 }
                 list_counters.clear();
                 prev_was_list = false;
@@ -549,31 +558,17 @@ fn blocks_to_markdown_with_images(
                         out.push_str(&format!("{}\n\n", text));
                     }
 
-                    let mut emitted = false;
-                    if let Some(rid) = block.image_rid.as_deref() {
-                        if let Some(zip_path) = image_rids_map.get(rid) {
-                            if let Ok(mut entry) = archive.by_name(zip_path) {
-                                let mut bytes = Vec::new();
-                                if entry.read_to_end(&mut bytes).is_ok() {
-                                    if let Some(hash_name) = image_hash_name(&bytes, zip_path) {
-                                        if !image_out.iter().any(|(name, _)| name == &hash_name) {
-                                            image_out.push((hash_name.clone(), bytes));
-                                        }
-                                        out.push_str(&format!("![]({})\n\n", hash_name));
-                                        emitted = true;
-                                    }
-                                }
-                            }
+                    for (rid, alt) in super::image_list::image_slots(block) {
+                        let name = rid.as_deref().and_then(|rid| {
+                            super::image_list::extract_named(rid, image_rids_map, archive, image_out)
+                        });
+                        match name {
+                            Some(name) => out.push_str(&format!("![]({name})\n\n")),
+                            None => out.push_str(&format!("{}\n\n", image_placeholder(alt.as_deref()))),
                         }
-                    }
-
-                    if !emitted {
-                        let placeholder = image_placeholder(block.image_alt.as_deref());
-                        out.push_str(&format!("{}\n\n", placeholder));
                     }
                     prev_was_list = false;
                 } else if block.is_list {
-                    let indent = "  ".repeat(block.list_level as usize);
                     let is_ordered = block
                         .num_id
                         .and_then(|id| num_id_map.get(&id))
@@ -587,14 +582,7 @@ fn blocks_to_markdown_with_images(
                             s.contains("number") && !s.contains("unnumber")
                         });
 
-                    if is_ordered {
-                        let key = (block.num_id.unwrap_or(0), block.list_level);
-                        let counter = list_counters.entry(key).or_insert(0);
-                        *counter += 1;
-                        out.push_str(&format!("{}{}. {}\n", indent, counter, text));
-                    } else {
-                        out.push_str(&format!("{}- {}\n", indent, text));
-                    }
+                    out.push_str(&list_counters.line(block.num_id.unwrap_or(0), block.list_level, is_ordered, &text));
                     prev_was_list = true;
                 } else {
                     if prev_was_list {
