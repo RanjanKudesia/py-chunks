@@ -62,9 +62,9 @@ PPTX = (".pptx", ".potx", ".potm", ".ppsx", ".ppsm")
 SHEETS = (".xlsx", ".xls", ".xlsm", ".xlsb", ".ods", ".xltx", ".xltm")
 DELIM = (".csv", ".tsv")
 DIRS = ("docx", "docm", "dotx", "dotm", "docx_synthetic", "pdf", *(e[1:] for e in PPTX),
-        "excel", "xlsb", "xlsm", "xltx_xltm", "ods", "csv", "tsv")
+        "excel", "xlsb", "xlsm", "xltx_xltm", "ods", "csv", "tsv", "html", "epub")
 WORD = sorted(p for d in DIRS for p in (FIX / d).glob("*")
-              if p.suffix in {".docx", ".docm", ".dotx", ".dotm", ".pdf", *PPTX, *SHEETS, *DELIM})
+              if p.suffix in {".docx", ".docm", ".dotx", ".dotm", ".pdf", *PPTX, *SHEETS, *DELIM, ".html", ".htm", ".epub"})
 SHEET_MODES = ["default", "row", "table", "sheet", "semantic", "page_aware", "sliding_window"]
 DELIM_MODES = ["default", "row", "sliding_window", "page_aware"]
 
@@ -102,6 +102,7 @@ def test_chunks_and_markdown_from_json_equal_the_file():
     assert len(WORD) >= 100
     assert sum(p.suffix in PPTX for p in WORD) == 64
     assert sum(p.suffix in SHEETS + DELIM for p in WORD) == 148
+    assert sum(p.suffix in (".html", ".htm", ".epub") for p in WORD) == 68
     checked, failures = 0, []
     for p, doc in _readable():
         name = f"{p.parent.name}/{p.name}"
