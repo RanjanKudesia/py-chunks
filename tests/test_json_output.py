@@ -58,8 +58,9 @@ def test_bad_inputs():
 # ── chunk_document / render_markdown: the JSON back to chunks ───────────────
 
 MODES = ["default", "structural", "section", "semantic", "sentence", "page_aware", "sliding_window"]
-WORD = sorted(p for d in ("docx", "docm", "dotx", "dotm", "docx_synthetic", "pdf")
-              for p in (FIX / d).glob("*") if p.suffix in {".docx", ".docm", ".dotx", ".dotm", ".pdf"})
+PPTX = (".pptx", ".potx", ".potm", ".ppsx", ".ppsm")
+WORD = sorted(p for d in ("docx", "docm", "dotx", "dotm", "docx_synthetic", "pdf", *(e[1:] for e in PPTX))
+              for p in (FIX / d).glob("*") if p.suffix in {".docx", ".docm", ".dotx", ".dotm", ".pdf", *PPTX})
 # G38: PDF `default` ranks headings per page on the file path, document-wide
 # from the JSON; these are the files where the two rankings disagree.
 G38_PDF_DEFAULT = {"arxiv_1301.3781_word2vec.pdf", "arxiv_1406.2661_gan.pdf", "arxiv_1409.1556_vgg.pdf", "arxiv_1412.6980_adam.pdf", "arxiv_1502.03167_batchnorm.pdf", "arxiv_1506.02640_yolo.pdf", "arxiv_1512.00567_inception.pdf", "arxiv_1512.03385_resnet.pdf", "arxiv_1608.06993_densenet.pdf", "arxiv_1706.03762_attention.pdf", "arxiv_1810.04805_bert.pdf", "arxiv_2005.14165_gpt3.pdf", "crs_if12215.pdf", "crs_r43434_legislative_research.pdf", "federalregister_2020-17221.pdf", "irs_f1040nr.pdf", "irs_i1040nr.pdf", "nasa_sti_open_api_documentation.pdf", "pdfjs_TAMReview.pdf", "pdfjs_comments.pdf", "pdfjs_freeculture.pdf", "pdfjs_highlights.pdf", "sample-pdf.pdf"}
@@ -81,6 +82,7 @@ def _readable():
 
 def test_chunks_and_markdown_from_json_equal_the_file():
     assert len(WORD) >= 100
+    assert sum(p.suffix in PPTX for p in WORD) == 64
     checked, failures = 0, []
     for p, doc in _readable():
         name = f"{p.parent.name}/{p.name}"
@@ -91,7 +93,7 @@ def test_chunks_and_markdown_from_json_equal_the_file():
             checked += 1
             if (a == b) == ((name, check) in KNOWN):
                 failures.append(f"{name} {check}: equal={a == b}, listed={(name, check) in KNOWN}")
-    assert checked >= 860
+    assert checked >= 860 + 64 * 8
     assert not failures, failures
 
 
