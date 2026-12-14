@@ -44,6 +44,9 @@ summarised only by their tags.
   `location.shape`. `annotations.slides` holds one record per slide:
   `number`, `title`, `hidden`, `section`, `notes`. The schema adds
   `location.shape`, `drawing.blocks` and `annotations.slides`, all optional.
+  For an unedited deck, `chunk_document` / `render_markdown` give exactly what
+  `get_chunks` / `get_markdown` give on the file, in every mode (all 64 test
+  decks, no exceptions).
 
 ### Fixed
 - **PowerPoint image chunks: alt text is decoded.** `alt_text` came through
