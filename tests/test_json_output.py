@@ -53,3 +53,69 @@ def test_bad_inputs():
     # Same contract as get_markdown: unparseable input is a RuntimeError.
     with pytest.raises(RuntimeError, match="not a valid zip"):
         py_chunks.get_json(b"not a zip", filename="x.docx")
+
+
+# ── chunk_document / render_markdown: the JSON back to chunks ───────────────
+
+MODES = ["default", "structural", "section", "semantic", "sentence", "page_aware", "sliding_window"]
+WORD = sorted(p for d in ("docx", "docm", "dotx", "dotm", "docx_synthetic")
+              for p in (FIX / d).glob("*") if p.suffix in {".docx", ".docm", ".dotx", ".dotm"})
+# Same list as rs-chunks/tests/json_invariant.rs (TECH_DEBT G35-G37).
+KNOWN = {("docx/poi_drawing.docx", m) for m in MODES + ["markdown"]} | {
+    ("docx/poi_bug65649.docx", m) for m in ("semantic", "sentence", "page_aware", "sliding_window")
+} | {("docx/poi_chartex.docx", "default"), ("docx/poi_chartex.docx", "structural")}
+
+
+def _readable():
+    for p in WORD:
+        try:
+            yield p, py_chunks.get_json(p)
+        except (RuntimeError, ValueError):
+            continue
+
+
+def test_chunks_and_markdown_from_json_equal_the_file():
+    assert len(WORD) >= 60
+    checked, failures = 0, []
+    for p, doc in _readable():
+        name = f"{p.parent.name}/{p.name}"
+        checks = {"markdown": (py_chunks.get_markdown(p), py_chunks.render_markdown(doc))}
+        for m in MODES:
+            checks[m] = (py_chunks.get_chunks(p, mode=m), py_chunks.chunk_document(doc, mode=m))
+        for check, (a, b) in checks.items():
+            checked += 1
+            if (a == b) == ((name, check) in KNOWN):
+                failures.append(f"{name} {check}: equal={a == b}, listed={(name, check) in KNOWN}")
+    assert checked >= 480
+    assert not failures, failures
+
+
+def test_a_json_string_and_a_dict_chunk_the_same():
+    raw = _rust.get_json_from_bytes(TABLES.read_bytes(), "tables.docx")
+    doc = json.loads(raw)
+    assert py_chunks.chunk_document(raw, mode="section") == py_chunks.chunk_document(doc, mode="section")
+    assert py_chunks.render_markdown(raw) == py_chunks.render_markdown(doc)
+
+
+def test_an_edit_is_chunked_as_edited():
+    doc = py_chunks.get_json(TABLES)
+    i = next(i for i, b in enumerate(doc["blocks"]) if b["type"] == "paragraph" and len(b["text"]) > 40)
+    gone = doc["blocks"].pop(i)["text"]
+    assert all(gone not in c["content"] for c in py_chunks.chunk_document(doc))
+    assert gone not in py_chunks.render_markdown(doc)
+
+
+def test_bad_documents_raise():
+    with pytest.raises(TypeError):
+        py_chunks.chunk_document(42)
+    with pytest.raises(RuntimeError, match="unsupported schema"):
+        py_chunks.chunk_document({"schema": "chunk-engine/document@2", "format": "docx",
+                                  "metadata": {}, "blocks": []})
+    with pytest.raises(RuntimeError, match="unknown variant"):
+        py_chunks.render_markdown('{"schema":"chunk-engine/document@1","format":"docx",'
+                                  '"metadata":{},"blocks":[{"type":"poem","id":0}]}')
+    with pytest.raises(ValueError, match="Word documents only"):
+        py_chunks.chunk_document({"schema": "chunk-engine/document@1", "format": "pdf",
+                                  "metadata": {}, "blocks": []})
+    with pytest.raises(ValueError):
+        py_chunks.chunk_document(py_chunks.get_json(TABLES), mode="nope")

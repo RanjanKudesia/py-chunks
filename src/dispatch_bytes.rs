@@ -86,6 +86,29 @@ fn get_json_from_bytes(py: Python<'_>, data: &[u8], filename: &str) -> PyResult<
         .map_err(to_py_err)
 }
 
+/// Chunk a structured document (`get_json` output, possibly edited). For an
+/// unedited document the chunks equal `get_chunks` on the source file.
+#[pyfunction]
+fn chunk_document(
+    py: Python<'_>,
+    json: &str,
+    mode: &str,
+    window_size: usize,
+    overlap: usize,
+    sentences_per_chunk: usize,
+    paragraphs_per_page: usize,
+) -> PyResult<PyObject> {
+    run(py, || {
+        chunks_rs::chunk_document(json, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page)
+    })
+}
+
+/// Markdown for a structured document; for an unedited one, `get_markdown`'s.
+#[pyfunction]
+fn render_markdown(py: Python<'_>, json: &str) -> PyResult<String> {
+    py.allow_threads(|| chunks_rs::render_markdown(json)).map_err(to_py_err)
+}
+
 /// Markdown plus extracted images for any supported extension.
 #[pyfunction]
 fn get_markdown_with_images_from_bytes(
@@ -152,6 +175,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_chunks_with_images_from_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(get_markdown_from_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(get_json_from_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(chunk_document, m)?)?;
+    m.add_function(wrap_pyfunction!(render_markdown, m)?)?;
     m.add_function(wrap_pyfunction!(get_markdown_with_images_from_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(chunk_csv_from_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(csv_to_markdown_from_bytes, m)?)?;

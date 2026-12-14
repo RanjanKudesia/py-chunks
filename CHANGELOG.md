@@ -18,6 +18,16 @@ summarised only by their tags.
   Byte-identical with js-chunks and rs-chunks. JSON Schema:
   https://www.chunkengine.dev/schema/document-1.json
 
+- **`chunk_document(doc, *, mode=…)` / `render_markdown(doc)`** — chunks and
+  markdown from a structured document (`get_json`'s dict or its JSON text,
+  edited or not), with the modes and parameters of `get_chunks`. For an
+  unedited Word document the output equals `get_chunks` / `get_markdown` on
+  the file, except three documented cases. A value that is not a
+  `chunk-engine/document@1` document raises `RuntimeError`.
+- **`get_json`: `drawing` blocks and `paragraph` links** — a chart or shape with
+  no picture is now a `drawing` block (it was missing); pictures and breaks
+  sharing a paragraph with an earlier block carry `paragraph: <id>`.
+
 ### Fixed
 - **Every image in a paragraph is returned.** Markdown, `section` and
   `semantic` looked only at a paragraph's first drawing, so a paragraph whose

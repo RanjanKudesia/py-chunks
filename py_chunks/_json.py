@@ -1,4 +1,5 @@
-"""Structured JSON output: ``get_json``.
+"""Structured JSON output: ``get_json``, and back: ``chunk_document`` /
+``render_markdown``.
 
 The document comes from the engine's native parse of the format (never from
 its markdown) and is identical, byte for byte, to what rs-chunks and
@@ -43,3 +44,46 @@ def get_json(source, *, filename: str | None = None) -> dict[str, Any]:
     else:
         raise TypeError(f"Unsupported source type: {type(source).__name__}")
     return json.loads(_rust.get_json_from_bytes(data, str(name)))
+
+
+def _as_json(doc: dict[str, Any] | str) -> str:
+    if isinstance(doc, str):
+        return doc
+    if isinstance(doc, dict):
+        return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+    raise TypeError(f"doc must be a dict or a JSON string, not {type(doc).__name__}")
+
+
+def chunk_document(
+    doc: dict[str, Any] | str,
+    *,
+    mode: str = "default",
+    window_size: int = 3,
+    overlap: int = 1,
+    sentences_per_chunk: int = 3,
+    paragraphs_per_page: int = 15,
+) -> list[dict[str, Any]]:
+    """Chunk a structured document — ``get_json``'s output, edited or not.
+
+    Takes the modes and parameters of ``get_chunks``. For an unedited document
+    the chunks are identical to ``get_chunks`` on the file it came from; after
+    an edit they follow the edit (a removed block's text is gone, reordered
+    blocks are chunked in their new order). Word documents only, for now.
+
+    Raises:
+        TypeError: ``doc`` is neither a dict nor a string.
+        ValueError: unknown mode or bad parameters; a format with no chunker
+            from JSON yet.
+        RuntimeError: not a ``chunk-engine/document@1`` document (malformed
+            JSON, another schema, an unknown block type).
+    """
+    result = _rust.chunk_document(
+        _as_json(doc), mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page,
+    )
+    return result["chunks"]
+
+
+def render_markdown(doc: dict[str, Any] | str) -> str:
+    """Markdown for a structured document; for an unedited one, identical to
+    ``get_markdown`` on the file it came from. Errors as ``chunk_document``."""
+    return _rust.render_markdown(_as_json(doc))
