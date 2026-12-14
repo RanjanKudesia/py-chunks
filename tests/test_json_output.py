@@ -58,12 +58,17 @@ def test_bad_inputs():
 # ── chunk_document / render_markdown: the JSON back to chunks ───────────────
 
 MODES = ["default", "structural", "section", "semantic", "sentence", "page_aware", "sliding_window"]
-WORD = sorted(p for d in ("docx", "docm", "dotx", "dotm", "docx_synthetic")
-              for p in (FIX / d).glob("*") if p.suffix in {".docx", ".docm", ".dotx", ".dotm"})
+WORD = sorted(p for d in ("docx", "docm", "dotx", "dotm", "docx_synthetic", "pdf")
+              for p in (FIX / d).glob("*") if p.suffix in {".docx", ".docm", ".dotx", ".dotm", ".pdf"})
+# G38: PDF `default` ranks headings per page on the file path, document-wide
+# from the JSON; these are the files where the two rankings disagree.
+G38_PDF_DEFAULT = {"arxiv_1301.3781_word2vec.pdf", "arxiv_1406.2661_gan.pdf", "arxiv_1409.1556_vgg.pdf", "arxiv_1412.6980_adam.pdf", "arxiv_1502.03167_batchnorm.pdf", "arxiv_1506.02640_yolo.pdf", "arxiv_1512.00567_inception.pdf", "arxiv_1512.03385_resnet.pdf", "arxiv_1608.06993_densenet.pdf", "arxiv_1706.03762_attention.pdf", "arxiv_1810.04805_bert.pdf", "arxiv_2005.14165_gpt3.pdf", "crs_if12215.pdf", "crs_r43434_legislative_research.pdf", "federalregister_2020-17221.pdf", "irs_f1040nr.pdf", "irs_i1040nr.pdf", "nasa_sti_open_api_documentation.pdf", "pdfjs_TAMReview.pdf", "pdfjs_comments.pdf", "pdfjs_freeculture.pdf", "pdfjs_highlights.pdf", "sample-pdf.pdf"}
 # Same list as rs-chunks/tests/json_invariant.rs (TECH_DEBT G35-G37).
 KNOWN = {("docx/poi_drawing.docx", m) for m in MODES + ["markdown"]} | {
     ("docx/poi_bug65649.docx", m) for m in ("semantic", "sentence", "page_aware", "sliding_window")
-} | {("docx/poi_chartex.docx", "default"), ("docx/poi_chartex.docx", "structural")}
+} | {("docx/poi_chartex.docx", "default"), ("docx/poi_chartex.docx", "structural")} | {
+    (f"pdf/{n}", "default") for n in G38_PDF_DEFAULT
+}
 
 
 def _readable():
@@ -75,7 +80,7 @@ def _readable():
 
 
 def test_chunks_and_markdown_from_json_equal_the_file():
-    assert len(WORD) >= 60
+    assert len(WORD) >= 100
     checked, failures = 0, []
     for p, doc in _readable():
         name = f"{p.parent.name}/{p.name}"
@@ -86,7 +91,7 @@ def test_chunks_and_markdown_from_json_equal_the_file():
             checked += 1
             if (a == b) == ((name, check) in KNOWN):
                 failures.append(f"{name} {check}: equal={a == b}, listed={(name, check) in KNOWN}")
-    assert checked >= 480
+    assert checked >= 860
     assert not failures, failures
 
 
@@ -114,8 +119,8 @@ def test_bad_documents_raise():
     with pytest.raises(RuntimeError, match="unknown variant"):
         py_chunks.render_markdown('{"schema":"chunk-engine/document@1","format":"docx",'
                                   '"metadata":{},"blocks":[{"type":"poem","id":0}]}')
-    with pytest.raises(ValueError, match="Word documents only"):
-        py_chunks.chunk_document({"schema": "chunk-engine/document@1", "format": "pdf",
+    with pytest.raises(ValueError, match="not supported yet"):
+        py_chunks.chunk_document({"schema": "chunk-engine/document@1", "format": "xlsx",
                                   "metadata": {}, "blocks": []})
     with pytest.raises(ValueError):
         py_chunks.chunk_document(py_chunks.get_json(TABLES), mode="nope")

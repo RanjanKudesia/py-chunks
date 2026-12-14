@@ -87,7 +87,7 @@ stream_chunks(source, *, filename=None, mode="default", ...) -> Iterator[dict]
 
 get_markdown(source, *, filename=None, list_images=False) -> str | MarkdownResult
 
-get_json(source, *, filename=None) -> dict   # .docx / .docm / .dotx / .dotm
+get_json(source, *, filename=None) -> dict   # .docx / .docm / .dotx / .dotm / .pdf
 ```
 
 `get_json` returns the document as structured data — typed blocks in reading
