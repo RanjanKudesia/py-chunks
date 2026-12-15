@@ -78,6 +78,16 @@ summarised only by their tags.
   - Chunks and markdown from the JSON equal the file's in every mode (83 test
     files), except the markdown of a file that is only whitespace, which has
     no blocks.
+- **Structured JSON for email, OpenDocument, RTF, notebooks and JSON**
+  (`.eml` `.mbox` `.msg` `.odt` `.odp` `.rtf` `.ipynb` `.json` `.jsonl`
+  `.ndjson`).
+  - The blocks of the Markdown each format is chunked from, with `source`.
+  - `metadata.custom` is the format's `document_metadata` (common keys also
+    typed).
+  - `location.record` marks each JSON block's record.
+  - `annotations.messages` holds a mailbox's message headers.
+  - Chunks and markdown from the JSON equal the file's in every mode (146
+    readable test files).
 
 ### Fixed
 - **PowerPoint image chunks: alt text is decoded.** `alt_text` came through

@@ -61,10 +61,12 @@ MODES = ["default", "structural", "section", "semantic", "sentence", "page_aware
 PPTX = (".pptx", ".potx", ".potm", ".ppsx", ".ppsm")
 SHEETS = (".xlsx", ".xls", ".xlsm", ".xlsb", ".ods", ".xltx", ".xltm")
 DELIM = (".csv", ".tsv")
+PIPE = (".eml", ".mbox", ".msg", ".odt", ".odp", ".rtf", ".ipynb", ".json", ".jsonl", ".ndjson")
 DIRS = ("docx", "docm", "dotx", "dotm", "docx_synthetic", "pdf", *(e[1:] for e in PPTX),
-        "excel", "xlsb", "xlsm", "xltx_xltm", "ods", "csv", "tsv", "html", "epub", "md", "txt")
+        "excel", "xlsb", "xlsm", "xltx_xltm", "ods", "csv", "tsv", "html", "epub", "md", "txt",
+        "eml", "mbox", "msg", "odt", "odp", "rtf", "ipynb", "json", "jsonl")
 WORD = sorted(p for d in DIRS for p in (FIX / d).glob("*")
-              if p.suffix in {".docx", ".docm", ".dotx", ".dotm", ".pdf", *PPTX, *SHEETS, *DELIM, ".html", ".htm", ".epub", ".md", ".txt"})
+              if p.suffix in {".docx", ".docm", ".dotx", ".dotm", ".pdf", *PPTX, *SHEETS, *DELIM, ".html", ".htm", ".epub", ".md", ".txt", *PIPE})
 SHEET_MODES = ["default", "row", "table", "sheet", "semantic", "page_aware", "sliding_window"]
 DELIM_MODES = ["default", "row", "sliding_window", "page_aware"]
 
@@ -105,6 +107,7 @@ def test_chunks_and_markdown_from_json_equal_the_file():
     assert sum(p.suffix in SHEETS + DELIM for p in WORD) == 148
     assert sum(p.suffix in (".html", ".htm", ".epub") for p in WORD) == 68
     assert sum(p.suffix in (".md", ".txt") for p in WORD) == 83  # incl. docx_synthetic/README.md
+    assert sum(p.suffix in PIPE for p in WORD) == 158
     checked, failures = 0, []
     for p, doc in _readable():
         name = f"{p.parent.name}/{p.name}"
