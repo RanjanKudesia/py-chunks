@@ -62,9 +62,9 @@ PPTX = (".pptx", ".potx", ".potm", ".ppsx", ".ppsm")
 SHEETS = (".xlsx", ".xls", ".xlsm", ".xlsb", ".ods", ".xltx", ".xltm")
 DELIM = (".csv", ".tsv")
 DIRS = ("docx", "docm", "dotx", "dotm", "docx_synthetic", "pdf", *(e[1:] for e in PPTX),
-        "excel", "xlsb", "xlsm", "xltx_xltm", "ods", "csv", "tsv", "html", "epub")
+        "excel", "xlsb", "xlsm", "xltx_xltm", "ods", "csv", "tsv", "html", "epub", "md", "txt")
 WORD = sorted(p for d in DIRS for p in (FIX / d).glob("*")
-              if p.suffix in {".docx", ".docm", ".dotx", ".dotm", ".pdf", *PPTX, *SHEETS, *DELIM, ".html", ".htm", ".epub"})
+              if p.suffix in {".docx", ".docm", ".dotx", ".dotm", ".pdf", *PPTX, *SHEETS, *DELIM, ".html", ".htm", ".epub", ".md", ".txt"})
 SHEET_MODES = ["default", "row", "table", "sheet", "semantic", "page_aware", "sliding_window"]
 DELIM_MODES = ["default", "row", "sliding_window", "page_aware"]
 
@@ -85,7 +85,8 @@ G38_PDF_DEFAULT = {"arxiv_1301.3781_word2vec.pdf", "arxiv_1406.2661_gan.pdf", "a
 # Same list as rs-chunks/tests/json_invariant.rs (TECH_DEBT G35-G37).
 KNOWN = {("docx/poi_drawing.docx", m) for m in MODES + ["markdown"]} | {
     ("docx/poi_bug65649.docx", m) for m in ("semantic", "sentence", "page_aware", "sliding_window")
-} | {("docx/poi_chartex.docx", "default"), ("docx/poi_chartex.docx", "structural")} | {
+} | {("docx/poi_chartex.docx", "default"), ("docx/poi_chartex.docx", "structural"),
+     ("txt/edge_whitespace_only.txt", "markdown")} | {
     (f"pdf/{n}", "default") for n in G38_PDF_DEFAULT
 }
 
@@ -103,6 +104,7 @@ def test_chunks_and_markdown_from_json_equal_the_file():
     assert sum(p.suffix in PPTX for p in WORD) == 64
     assert sum(p.suffix in SHEETS + DELIM for p in WORD) == 148
     assert sum(p.suffix in (".html", ".htm", ".epub") for p in WORD) == 68
+    assert sum(p.suffix in (".md", ".txt") for p in WORD) == 83  # incl. docx_synthetic/README.md
     checked, failures = 0, []
     for p, doc in _readable():
         name = f"{p.parent.name}/{p.name}"

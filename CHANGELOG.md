@@ -69,6 +69,15 @@ summarised only by their tags.
     navigation. The package's Dublin Core metadata fills `metadata`.
   - Chunks and markdown from the JSON equal the file's in every mode (all 68
     test files).
+- **Structured JSON for Markdown and plain text** (`.md` `.txt`).
+  - Headings, paragraphs, lists, tables and code as the engine's readers
+    find them, with fields cleaned for reading.
+  - Each block also keeps `source`, its text as written, so the sources
+    joined are the file's body.
+  - Markdown front matter fills `metadata`.
+  - Chunks and markdown from the JSON equal the file's in every mode (83 test
+    files), except the markdown of a file that is only whitespace, which has
+    no blocks.
 
 ### Fixed
 - **PowerPoint image chunks: alt text is decoded.** `alt_text` came through
