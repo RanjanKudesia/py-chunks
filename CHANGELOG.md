@@ -88,6 +88,14 @@ summarised only by their tags.
   - `annotations.messages` holds a mailbox's message headers.
   - Chunks and markdown from the JSON equal the file's in every mode (146
     readable test files).
+- **Structured JSON for legacy `.doc` and `.ppt`.**
+  - Headings, paragraphs, lists (with depth) and tables, with real
+    per-row cells.
+  - `.doc` blocks carry their hard page; `.ppt` blocks their slide, with one
+    `annotations.slides` record per live slide.
+  - `metadata.custom.source` is the name chunks report as `source`.
+  - Chunks and markdown from the JSON equal the file's in every mode (all 56
+    test files). Every format the engine reads now has structured JSON.
 
 ### Fixed
 - **PowerPoint image chunks: alt text is decoded.** `alt_text` came through

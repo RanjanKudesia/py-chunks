@@ -30,7 +30,9 @@ def get_json(source, *, filename: str | None = None) -> dict[str, Any]:
         path = Path(source)
         if not path.is_file():
             raise FileNotFoundError(f"File not found: {source}")
-        data, name = path.read_bytes(), filename or path.name
+        # The path as given, as `get_chunks(path)` passes it: `.doc` / `.ppt`
+        # chunks report it as `source`, and the document must say the same.
+        data, name = path.read_bytes(), filename or str(source)
     elif isinstance(source, (bytes, bytearray, memoryview)):
         if not filename:
             raise ValueError("filename is required when source is bytes")
