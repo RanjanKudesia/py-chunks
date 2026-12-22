@@ -28,9 +28,9 @@ jobs:
             target: x86_64-apple-darwin
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -41,7 +41,17 @@ jobs:
           target: ${{ matrix.target }}
           args: --release --out target/wheels
 
-      - uses: actions/upload-artifact@v4
+      # The one check the Apple Silicon wheel gets before publishing: it is
+      # cross-built here and cannot run on this machine.
+      - name: PDFium is in the wheel, for this architecture, and signed
+        run: |
+          unzip -q target/wheels/*.whl -d "$RUNNER_TEMP/unpacked"
+          lib="$RUNNER_TEMP/unpacked/py_chunks/libpdfium.dylib"
+          test "$(lipo -archs "$lib")" = "${{ matrix.target == 'aarch64-apple-darwin' && 'arm64' || 'x86_64' }}"
+          codesign --verify --verbose "$lib"
+          test -s "$RUNNER_TEMP/unpacked/py_chunks/pdfium-licenses/pdfium.txt"
+
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.target }}
           path: target/wheels
@@ -51,9 +61,9 @@ jobs:
     name: Linux x86_64
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -65,7 +75,7 @@ jobs:
           manylinux: "2_28"
           args: --release --out target/wheels
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-linux-x86_64
           path: target/wheels
@@ -75,9 +85,9 @@ jobs:
     name: Linux aarch64
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -89,7 +99,7 @@ jobs:
           manylinux: "2_28"
           args: --release --out target/wheels
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-linux-aarch64
           path: target/wheels
@@ -100,15 +110,15 @@ jobs:
     needs: build-linux
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Deliberately NOT 3.13: installing the cp39-abi3 wheel on 3.11 proves
       # the stable-ABI wheel really spans Python versions.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: wheels-linux-x86_64
           path: wheels
@@ -134,6 +144,14 @@ jobs:
           cd "$RUNNER_TEMP/wheeltest"
           python -m pytest tests -q
 
+      - name: PDFium loads on the oldest glibc the wheel claims (2.28)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" quay.io/pypa/manylinux_2_28_x86_64 bash -ec '
+            /opt/python/cp311-cp311/bin/python -m venv /tmp/v
+            /tmp/v/bin/pip install -q pytest /src/wheels/*.whl
+            cp /src/tests/test_pdfium.py /tmp/
+            cd /tmp && /tmp/v/bin/python -m pytest -q test_pdfium.py'
+
   # ── Test the built wheel on the OLDEST supported interpreter ───────────────
   # 3.9 is the floor declared by `requires-python` and by pyo3's abi3-py39
   # feature. It is tested separately from the 3.11 job above because the
@@ -146,13 +164,13 @@ jobs:
     needs: build-linux
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.9"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: wheels-linux-x86_64
           path: wheels
@@ -183,9 +201,9 @@ jobs:
     name: Windows x64
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -196,37 +214,119 @@ jobs:
           target: x86_64-pc-windows-msvc
           args: --release --out target/wheels
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-windows-x86_64
           path: target/wheels
+
+  # ── Smoke-test the other wheels before publishing ───────────────────────────
+  # Apple Silicon is not in this matrix: those runners are often unavailable, and
+  # publish must not wait on one (see test-wheel-macos-arm64).
+  test-wheel:
+    name: Test wheel (${{ matrix.os }})
+    needs: [build-windows, build-macos, build-linux-aarch64]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            artifact: wheels-windows-x86_64
+          - os: macos-15-intel
+            artifact: wheels-x86_64-apple-darwin
+          - os: ubuntu-24.04-arm
+            artifact: wheels-linux-aarch64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.artifact }}
+          path: wheels
+
+      - name: Install wheel + pytest
+        run: |
+          pip install pytest
+          pip install wheels/*.whl
+
+      - name: Run corpus-independent tests against the installed wheel
+        run: |
+          mkdir -p "$RUNNER_TEMP/wheeltest"
+          cp -r tests "$RUNNER_TEMP/wheeltest/tests"
+          cd "$RUNNER_TEMP/wheeltest"
+          python -m pytest tests -q
+
+      - if: matrix.os == 'ubuntu-24.04-arm'
+        name: PDFium loads on the oldest glibc the wheel claims (2.28)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" quay.io/pypa/manylinux_2_28_aarch64 bash -ec '
+            /opt/python/cp311-cp311/bin/python -m venv /tmp/v
+            /tmp/v/bin/pip install -q pytest /src/wheels/*.whl
+            cp /src/tests/test_pdfium.py /tmp/
+            cd /tmp && /tmp/v/bin/python -m pytest -q test_pdfium.py'
+
+  # Not in publish's `needs`, on purpose: it reports, it does not block.
+  test-wheel-macos-arm64:
+    name: Test wheel (macOS arm64, not blocking)
+    needs: build-macos
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheels-aarch64-apple-darwin
+          path: wheels
+
+      - name: Install wheel + pytest
+        run: |
+          pip install pytest
+          pip install wheels/*.whl
+
+      - name: Run corpus-independent tests against the installed wheel
+        run: |
+          mkdir -p "$RUNNER_TEMP/wheeltest"
+          cp -r tests "$RUNNER_TEMP/wheeltest/tests"
+          cd "$RUNNER_TEMP/wheeltest"
+          python -m pytest tests -q
 
   # ── Source distribution ─────────────────────────────────────────────────────
   sdist:
     name: sdist
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build sdist
         uses: PyO3/maturin-action@v1
         with:
           command: sdist
           args: --out target/wheels
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-sdist
           path: target/wheels
 
   # ── Publish ─────────────────────────────────────────────────────────────────
   publish:
-    needs: [build-macos, build-linux, build-linux-aarch64, build-windows, sdist, test-linux, test-linux-py39]
+    needs: [build-macos, build-linux, build-linux-aarch64, build-windows, sdist, test-linux, test-linux-py39, test-wheel]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
       id-token: write   # required for PyPI trusted publishing
 
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: wheels-*
           merge-multiple: true

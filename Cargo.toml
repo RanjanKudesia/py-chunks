@@ -23,8 +23,11 @@ rs-chunks = { path = "crates/rs-chunks", default-features = false, features = ["
 # cp313-only wheel per Python version.
 pyo3 = { version = "0.22", features = ["abi3-py39"] }
 pythonize = "0.22"
+# Not used in code: a direct dependency is what gives build.rs the folder of the
+# downloaded PDFium library. Any 1.x, so the engine's own pin picks the version.
+liteparse-pdfium-sys = "1"
 
-# Nothing else. Every parser this package used to name directly — quick-xml,
+# No parsers. Every parser this package used to name directly — quick-xml,
 # zip, calamine, csv, encoding_rs, cfb, base64, image, liteparse, tokio,
 # rtf-parser, mail-parser, serde_json — belonged to the engine fork that lived
 # in src/extensions/. The fork is gone (CONSOLIDATION_PLAN.md Phase 3), so those

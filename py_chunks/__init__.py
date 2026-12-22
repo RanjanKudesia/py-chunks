@@ -8,9 +8,7 @@ live in ``_sources``.
 
 from __future__ import annotations
 
-import os
 from importlib.metadata import PackageNotFoundError, version as _distribution_version
-from pathlib import Path
 
 from .chunkers.csv import chunk_csv, stream_chunk_csv
 from .chunkers.doc import chunk_doc, stream_chunk_doc
@@ -63,13 +61,6 @@ try:
     __version__ = _distribution_version("py-chunks")
 except PackageNotFoundError:  # pragma: no cover - source tree without install
     __version__ = "0.0.0+unknown"
-
-_pkg_dir = Path(__file__).parent
-
-os.environ.setdefault("PY_CHUNKS_PACKAGE_DIR", str(_pkg_dir))
-
-# PDF parsing is handled by the `liteparse` crate, which vendors its own PDFium
-# binding — no external PDFium binary resolution is required here anymore.
 
 __all__ = [
     # Package metadata
