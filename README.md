@@ -69,6 +69,19 @@ Explicit helpers are also exported — `get_chunks_from_path`,
 > A `filename` is required for bytes and unnamed file objects — dispatch is by
 > extension. `get_markdown` accepts paths, bytes, and file objects, but not URLs.
 
+### URLs
+
+Downloads work for `http` and `https` only, with these limits:
+
+- Public addresses only. This machine and private networks are refused, also
+  when a redirect leads there. Set `PY_CHUNKS_ALLOW_PRIVATE_URLS=1` to allow them.
+- At most 200 MB. Set `PY_CHUNKS_MAX_DOWNLOAD_MB` to change it.
+- At most 5 redirects, and never from `https` to `http`.
+
+A refused download raises `ValueError`. With a proxy (`HTTPS_PROXY` and so on)
+the proxy looks up host names, so only private addresses written as numbers,
+and `localhost`, are refused: block private destinations in the proxy too.
+
 ## Signatures
 
 ```python
@@ -143,7 +156,7 @@ Modules: `csv`, `doc`, `docx` (the OOXML Word family), `eml` (also `.mbox`),
 | Exception | When |
 |---|---|
 | `FileNotFoundError` | Path doesn't exist |
-| `ValueError` | Unsupported extension, invalid mode/parameter, missing `filename` |
+| `ValueError` | Unsupported extension, invalid mode/parameter, missing `filename`, refused URL |
 | `TypeError` | Unsupported source type, or an async `upload.read()` |
 | `RuntimeError` | Engine-level failure (e.g. a PDF with no text layer) |
 | `NotImplementedError` | Unsupported streaming format/mode combination |

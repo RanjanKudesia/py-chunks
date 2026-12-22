@@ -17,7 +17,6 @@ from os import PathLike, fspath
 from pathlib import Path
 from typing import Any, Literal, overload
 from urllib.parse import urlparse
-from urllib.request import urlopen
 
 from . import _rust
 from ._dispatch import (
@@ -32,6 +31,7 @@ from ._dispatch import (
     _resolve_markdown_dispatch_ext,
     _validate_bytes_options,
 )
+from ._download import download
 
 
 @dataclass
@@ -359,11 +359,23 @@ def get_chunks_from_s3_presigned_url(
     encoding: str = "auto",
     list_images: bool = False,
 ) -> "list[dict] | ChunksResult":
-    """Download from a pre-signed URL and chunk the file."""
+    """Download from a pre-signed URL and chunk the file.
+
+    Only ``http`` and ``https``, also after a redirect (at most 5, never from
+    https to http). A host with an address that is not public (this machine, a
+    private network) is refused unless ``PY_CHUNKS_ALLOW_PRIVATE_URLS=1``.
+    Downloads over 200 MB are refused; ``PY_CHUNKS_MAX_DOWNLOAD_MB`` changes
+    that. ``timeout`` is for each connect and read, not the whole download.
+    With a proxy from the environment the proxy resolves host names, so only
+    addresses written as numbers (and ``localhost``) can be refused here: the
+    proxy has to block private destinations itself.
+
+    Raises:
+        ValueError: If the URL or the download is refused.
+    """
     inferred_name = _url_filename(url, filename)
 
-    with urlopen(url, timeout=timeout) as response:
-        data = response.read()
+    data = download(url, timeout)
 
     return get_chunks_from_bytes(
         data,
@@ -582,11 +594,13 @@ def stream_chunks_from_s3_presigned_url(
     delimiter: str | None = None,
     encoding: str = "auto",
 ) -> Any:
-    """Stream chunks from a document downloaded via pre-signed URL."""
+    """Stream chunks from a document downloaded via pre-signed URL.
+
+    The download has the same rules as ``get_chunks_from_s3_presigned_url``.
+    """
     inferred_name = _url_filename(url, filename)
 
-    with urlopen(url, timeout=timeout) as response:
-        data = response.read()
+    data = download(url, timeout)
 
     return stream_chunks_from_bytes(
         data,
@@ -626,6 +640,8 @@ def stream_chunks(
 
     Args:
         source: File path, URL, bytes, file-like object, or upload object.
+            A URL is downloaded under the rules given in
+            ``get_chunks_from_s3_presigned_url``.
         filename: Original filename (required for bytes/fileobj/upload sources).
         mode: Chunking mode (format-specific; see each format's chunker for
             details).
@@ -747,7 +763,11 @@ def get_chunks(
     encoding: str = "auto",
     list_images: bool = False,
 ) -> "list[dict] | ChunksResult":
-    """Unified chunking entrypoint across paths, bytes, file objects, uploads, and URLs."""
+    """Unified chunking entrypoint across paths, bytes, file objects, uploads, and URLs.
+
+    An ``http(s)`` source is downloaded under the rules given in
+    ``get_chunks_from_s3_presigned_url``: public addresses only, 200 MB at most.
+    """
     if isinstance(source, (str, PathLike)):
         source_path = fspath(source)
         parsed = urlparse(source_path)
