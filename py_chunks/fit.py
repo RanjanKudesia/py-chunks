@@ -96,11 +96,18 @@ def _merge_meta(a: dict, b: dict, how: str) -> dict:
     ``"first"`` keeps the leading chunk's values — never invents one. ``"union"``
     collects differing scalars into a list so a chunk spanning two pages reports
     both rather than silently claiming one, which would be a fabricated value.
+
+    ``blocks`` says which ``get_json`` blocks the text came from, so a merged
+    chunk names both sides' either way, ascending and without repeats.
     """
-    if how == "first":
-        return dict(a)
     merged = dict(a)
+    if "blocks" in a or "blocks" in b:
+        merged["blocks"] = sorted({*a.get("blocks", ()), *b.get("blocks", ())})
+    if how == "first":
+        return merged
     for k, v in b.items():
+        if k == "blocks":
+            continue
         if k not in merged:
             merged[k] = v
         elif merged[k] != v:

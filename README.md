@@ -100,6 +100,8 @@ tables, headings or comments however you like. `chunk_document` and
 `render_markdown` turn a document back into chunks and markdown: for an
 unedited one they equal `get_chunks` / `get_markdown` on the file; edit the
 blocks first (drop, reorder, rewrite) and the chunks follow the edit.
+Each chunk's `metadata["blocks"]` lists the ids of the JSON blocks its text
+came from.
 [Structured JSON](https://www.chunkengine.dev/docs/structured-json) ·
 [JSON Schema](https://www.chunkengine.dev/schema/document-1.json)
 

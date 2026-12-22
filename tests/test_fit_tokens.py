@@ -208,6 +208,15 @@ class TestOptionValidation:
         with pytest.raises(ValueError, match="counter must be"):
             fit_tokens([chunk("x")], 12345, 10)
 
+    def test_merged_chunks_name_both_sides_blocks(self):
+        src = [chunk("a", blocks=[0, 2]), chunk("b", blocks=[2, 3])]
+        for how in ("first", "union"):
+            out = fit_tokens(
+                src, words, 100, min_tokens=50, respect_boundaries=False, merge_metadata=how
+            )
+            assert out[0]["metadata"]["blocks"] == [0, 2, 3]
+        assert src[0]["metadata"]["blocks"] == [0, 2]
+
     def test_union_does_not_duplicate_an_equal_list_value(self):
         src = [chunk("a", tags=["x"]), chunk("b", tags=["x"])]
         out = fit_tokens(
