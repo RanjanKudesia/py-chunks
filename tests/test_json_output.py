@@ -15,8 +15,10 @@ from py_chunks import _rust
 
 FIX = Path(__file__).resolve().parents[2] / "test_files"
 TABLES = FIX / "docx" / "tables.docx"
+needs_corpus = pytest.mark.skipif(not TABLES.is_file(), reason="No ../test_files corpus present")
 
 
+@needs_corpus
 def test_every_source_type_gives_the_same_document():
     data = TABLES.read_bytes()
     by_path = py_chunks.get_json(TABLES)
@@ -27,6 +29,7 @@ def test_every_source_type_gives_the_same_document():
     assert by_path["format"] == "docx"
 
 
+@needs_corpus
 def test_rowspans_survive_the_binding():
     doc = py_chunks.get_json(TABLES)
     spans = [(c["text"], c["rowspan"]) for b in doc["blocks"] if b["type"] == "table"
@@ -34,6 +37,7 @@ def test_rowspans_survive_the_binding():
     assert spans == [("Engineering", 3), ("Marketing", 2)]
 
 
+@needs_corpus
 def test_python_returns_the_engine_bytes_unchanged():
     raw = _rust.get_json_from_bytes(TABLES.read_bytes(), "tables.docx")
     assert json.dumps(py_chunks.get_json(TABLES), ensure_ascii=False,
@@ -101,6 +105,7 @@ def _readable():
             continue
 
 
+@needs_corpus
 def test_chunks_and_markdown_from_json_equal_the_file():
     assert len(WORD) >= 100
     assert sum(p.suffix in PPTX for p in WORD) == 64
@@ -123,6 +128,7 @@ def test_chunks_and_markdown_from_json_equal_the_file():
     assert not failures, failures
 
 
+@needs_corpus
 def test_a_json_string_and_a_dict_chunk_the_same():
     raw = _rust.get_json_from_bytes(TABLES.read_bytes(), "tables.docx")
     doc = json.loads(raw)
@@ -130,6 +136,7 @@ def test_a_json_string_and_a_dict_chunk_the_same():
     assert py_chunks.render_markdown(raw) == py_chunks.render_markdown(doc)
 
 
+@needs_corpus
 def test_an_edit_is_chunked_as_edited():
     doc = py_chunks.get_json(TABLES)
     i = next(i for i, b in enumerate(doc["blocks"]) if b["type"] == "paragraph" and len(b["text"]) > 40)
@@ -138,6 +145,7 @@ def test_an_edit_is_chunked_as_edited():
     assert gone not in py_chunks.render_markdown(doc)
 
 
+@needs_corpus
 def test_bad_documents_raise():
     with pytest.raises(TypeError):
         py_chunks.chunk_document(42)

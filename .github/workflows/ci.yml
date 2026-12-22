@@ -22,7 +22,7 @@ concurrency:
 jobs:
   test:
     name: build · pylint · pytest (py${{ matrix.python }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04  # newer images have no Python 3.9, the oldest we support
     strategy:
       fail-fast: false
       matrix:
