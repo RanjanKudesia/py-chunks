@@ -8,7 +8,8 @@ version = "0.7.1"
 description = "Parse and chunk 36 document formats for RAG — one compiled Rust engine, zero Python dependencies"
 requires-python = ">=3.9"
 # No runtime dependencies. The Rust engine ships compiled inside the wheel, with
-# the PDFium library beside it for scanned-page rasterisation (build.rs), so `pypdfium2` was never imported by anything here (TECH_DEBT B3) — it was a
+# the PDFium library beside it for scanned-page rasterisation (build.rs).
+# `pypdfium2` was never imported by anything here; it was a
 # large binary wheel forced on every install for nothing.
 dependencies = []
 license = { text = "MIT" }
