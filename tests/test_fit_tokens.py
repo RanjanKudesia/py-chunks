@@ -228,3 +228,80 @@ class TestOptionValidation:
             src, words, 100, min_tokens=50, respect_boundaries=False, merge_metadata="union"
         )
         assert out[0]["metadata"]["tags"] == ["x"]
+
+
+def parts_of(text: str, budget: int, counter=words, **kwargs) -> list[str]:
+    out = fit_tokens([chunk(text)], counter, budget, **kwargs)
+    assert all(counter(c["content"]) <= budget for c in out)
+    return [c["content"] for c in out]
+
+
+class TestSourceWhitespaceIsKept:
+    """Every part is a slice of the chunk: nothing is glued, nothing flattened."""
+
+    def test_overlap_keeps_the_separator(self):
+        assert parts_of("one two three. four five six.", 4, overlap=1) == [
+            "one two three.",
+            "three. four five six.",
+        ]
+        assert parts_of("one two.\n\nthree four.", 3, overlap=1)[1] == "two.\n\nthree four."
+
+    def test_overlap_starts_at_a_word(self):
+        out = parts_of("alphabet soup is warm. bread is good.", 24, counter=len, overlap=8)
+        assert all(p.split()[0] in "alphabet soup is warm. bread good.".split() for p in out)
+
+    def test_text_without_spaces_overlaps_without_a_separator(self):
+        text = "\u30c7\u30fc\u30bf\u306e\u8a71\u3092\u7d9a\u3051\u308b\u3002" * 8
+        out = parts_of(text, 20, counter=len, overlap=5)
+        assert all(p in text for p in out)
+        assert out[1].startswith(out[0][-5:])
+
+    def test_tail_never_starts_inside_a_combining_sequence(self):
+        text = "e\u0301" * 60 + "\U0001f468\u200d\U0001f469" * 20
+        for part in parts_of(text, 20, counter=len, overlap=5)[1:]:
+            assert part[0] in "e\U0001f468"
+
+    def test_line_breaks_stay(self):
+        assert parts_of("a b\nc d\ne f\ng h", 4) == ["a b\nc d", "e f\ng h"]
+
+
+class TestTablesAndCode:
+    TABLE = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |"
+    HEAD = "| a | b |\n|---|---|\n"
+
+    def test_every_table_part_has_the_header(self):
+        assert parts_of(self.TABLE, 14) == [
+            self.HEAD + "| 1 | 2 |",
+            self.HEAD + "| 3 | 4 |",
+            self.HEAD + "| 5 | 6 |",
+        ]
+
+    def test_table_overlap_repeats_whole_rows(self):
+        assert parts_of(self.TABLE, 20, overlap=6) == [
+            self.HEAD + "| 1 | 2 |",
+            self.HEAD + "| 1 | 2 |\n| 3 | 4 |",
+            self.HEAD + "| 3 | 4 |\n| 5 | 6 |",
+        ]
+
+    def test_a_row_too_long_is_split_under_the_header(self):
+        text = self.HEAD + "| " + "w " * 40 + "| x |"
+        out = parts_of(text, 20)
+        assert len(out) > 1 and all(p.startswith(self.HEAD) for p in out)
+        assert sum(p.split().count("w") for p in out) == 40
+
+    def test_a_header_with_no_room_is_not_repeated(self):
+        out = parts_of(self.TABLE, 6)
+        assert sum(p.count("a") for p in out) == 1
+
+    def test_code_parts_are_each_fenced(self):
+        text = "```py\n    a = 1\n\n    b = 2\n    c = 3\n```\nafter words here"
+        assert parts_of(text, 9) == [
+            "```py\n    a = 1\n\n    b = 2\n```",
+            "```py\n    c = 3\n```\nafter words here",
+        ]
+
+    def test_split_block_keeps_chunk_metadata(self):
+        out = fit_tokens([chunk(self.TABLE, blocks=[4], page_number=2)], words, 14)
+        assert [c["metadata"] for c in out] == [
+            {"blocks": [4], "page_number": 2, "fit_part": i, "fit_total": 3} for i in (1, 2, 3)
+        ]

@@ -32,18 +32,14 @@ just a counter and a budget only ever *splits* what is over budget.
 
 from __future__ import annotations
 
-import re
 from typing import Any, Callable, Iterable, Literal
 
-from ._fit_split import char_split, with_overlap
+from ._fit_split import Atom, atoms, char_split, render, text_atoms, with_overlap
 from .tokens import coerce_counter
 
 __all__ = ["fit_tokens"]
 
 TokenCounter = Callable[[str], int]
-
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
-_PARAGRAPH = re.compile(r"\n\s*\n")
 
 _SPLITS = ("sentence", "paragraph", "hard")
 _MERGES = ("forward", "none")
@@ -63,31 +59,54 @@ def _check_enum(name: str, value: str, allowed: tuple[str, ...]) -> None:
         raise ValueError(f"{name} must be one of {options}, got {value!r}")
 
 
-def _split_text(text: str, how: str) -> list[str]:
-    """Break `text` into candidate pieces, largest-grain first."""
-    if how == "paragraph":
-        parts = [p for p in _PARAGRAPH.split(text) if p.strip()]
-    elif how == "sentence":
-        parts = [p for p in _SENTENCE_END.split(text) if p.strip()]
-    else:  # "hard" — last resort, split on whitespace
-        parts = text.split()
-    return parts or [text]
-
-
-def _pack(pieces: list[str], counter: TokenCounter, budget: int, joiner: str) -> list[str]:
-    """Greedily pack `pieces` into runs that fit `budget`."""
-    out: list[str] = []
-    cur: list[str] = []
+def _pack(text: str, pieces: list[Atom], counter: TokenCounter, budget: int) -> list[list[Atom]]:
+    """Greedily pack consecutive atoms into runs that fit `budget`."""
+    out: list[list[Atom]] = []
+    cur: list[Atom] = []
     for piece in pieces:
-        candidate = joiner.join(cur + [piece]) if cur else piece
-        if cur and counter(candidate) > budget:
-            out.append(joiner.join(cur))
+        if cur and counter(render(text, [cur[0], piece])) > budget:
+            out.append(cur)
             cur = [piece]
         else:
             cur.append(piece)
     if cur:
-        out.append(joiner.join(cur))
+        out.append(cur)
     return out
+
+
+def _wrapped(counter: TokenCounter, pre: str, suf: str) -> TokenCounter:
+    """`counter` for a fragment that will be emitted between `pre` and `suf`."""
+    return lambda piece: counter(pre + piece + suf)
+
+
+def _split_parts(
+    text: str, counter: TokenCounter, budget: int, split: str, overlap_tokens: int
+) -> list[str]:
+    """Cut one over-budget text into parts of at most `budget` tokens."""
+    # When parts will carry an overlap prefix, they must be built against a
+    # reduced budget so the combined part still fits the caller's.
+    fit_budget = budget - overlap_tokens
+    runs: list[list[Atom]] = []
+    for run in _pack(text, atoms(text, split, counter, fit_budget), counter, fit_budget):
+        if counter(render(text, run)) <= fit_budget:
+            runs.append(run)
+            continue
+        # A single atom can still exceed the budget (one very long sentence, or
+        # table row). Fall back to words, and below whitespace to a
+        # character-level bisection: CJK, URLs and base64 have no words to cut.
+        big = run[0]
+        words = text_atoms(text, big.start, big.end, "hard", big.pre, big.suf) or [big]
+        for hard in _pack(text, words, counter, fit_budget):
+            if counter(render(text, hard)) <= fit_budget:
+                runs.append(hard)
+                continue
+            pos, end, pre, suf = hard[0]
+            for part in char_split(text[pos:end], _wrapped(counter, pre, suf), fit_budget):
+                runs.append([Atom(pos, pos + len(part), pre, suf)])
+                pos += len(part)
+    if overlap_tokens:
+        return with_overlap(text, runs, counter, budget, overlap_tokens)
+    return [render(text, run) for run in runs]
 
 
 def _merge_meta(a: dict, b: dict, how: str) -> dict:
@@ -150,15 +169,20 @@ def fit_tokens(  # pylint: disable=too-many-arguments,too-many-positional-argume
             an ``int`` token count or a fraction ``0 < f < 1`` of `budget`.
             Deliberately scoped to within one engine chunk: overlapping across
             two chunks would smear their metadata and structural boundaries.
-            Overlapped parts still respect `budget`, by construction and
-            verification.
+            The repeated tail starts at a word boundary (any character in
+            text with no spaces, a whole line inside a table or code block)
+            and keeps the separator that stood in the source. Overlapped parts
+            still respect `budget`, by construction and verification.
         tokenizer_kwargs: forwarded to the tokenizer's ``encode`` when
             `counter` is coerced (e.g. ``{"add_special_tokens": False}``,
             which is already the HuggingFace default here).
         min_tokens: merge chunks below this into the next one. ``0`` disables.
         merge: ``"forward"`` joins an undersized chunk into the one after it;
             ``"none"`` leaves short chunks alone.
-        split: where to break a chunk that exceeds `budget`.
+        split: where to break a chunk that exceeds `budget`. Markdown pipe
+            tables are always cut at rows, repeating the header in every part,
+            and fenced code at line ends, each part fenced. Whitespace between
+            pieces that stay together is kept as written.
         merge_metadata: ``"first"`` or ``"union"`` — see :func:`_merge_meta`.
         oversize: what to do when a single indivisible piece still exceeds
             `budget` — ``"split"`` cuts it hard, ``"keep"`` emits it whole,
@@ -298,28 +322,7 @@ def _refit_one(  # pylint: disable=too-many-arguments,too-many-positional-argume
             f"oversize='error' (content_type={c.get('content_type')!r})"
         )
 
-    # When parts will carry an overlap prefix, they must be built against a
-    # reduced budget so the combined part still fits the caller's.
-    fit_budget = budget - overlap_tokens if overlap_tokens else budget
-    pieces = _pack(_split_text(text, split), counter, fit_budget, " ")
-    # A single piece can still exceed the budget (one very long sentence, or a
-    # table row that must not be cut mid-record). Fall back to a coarser split
-    # for those rather than emitting something over budget — and below
-    # whitespace, to a character-level bisection: `str.split()` on
-    # whitespace-free text (CJK, URLs, base64) returns the run whole, which is
-    # exactly how the budget guarantee used to fail silently (G-A).
-    final: list[str] = []
-    for piece in pieces:
-        if counter(piece) <= fit_budget:
-            final.append(piece)
-            continue
-        for hard in _pack(_split_text(piece, "hard"), counter, fit_budget, " "):
-            if counter(hard) <= fit_budget:
-                final.append(hard)
-            else:
-                final.extend(char_split(hard, counter, fit_budget))
-    if overlap_tokens:
-        final = with_overlap(final, counter, budget, overlap_tokens)
+    final = _split_parts(text, counter, budget, split, overlap_tokens)
 
     out: list[dict] = []
     for i, piece in enumerate(final):
