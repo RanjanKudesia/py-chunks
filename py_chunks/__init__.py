@@ -33,6 +33,7 @@ from .chunkers.xlsx import chunk_xlsx, stream_chunk_xlsx
 
 # Routing tables re-exported for introspection (tests rely on _MD_DISPATCH).
 from .fit import fit_tokens
+from ._json import chunk_document, get_json, render_markdown
 from .tokens import coerce_counter
 from ._dispatch import _DISPATCH, _MD_DISPATCH  # pylint: disable=unused-import
 from ._sources import (
@@ -88,6 +89,9 @@ __all__ = [
     "get_chunks_from_s3_presigned_url",
     "get_chunks_from_upload",
     "get_markdown",
+    "get_json",
+    "chunk_document",
+    "render_markdown",
     "stream_chunks",
     "stream_chunks_from_bytes",
     "stream_chunks_from_fileobj",

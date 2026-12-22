@@ -76,6 +76,8 @@ def test_metadata_is_slide_aware(fp):
         "section_heading_level",
         "heading_path",
         "document_metadata",
+        # The get_json blocks the chunk's text came from.
+        "blocks",
     }
     # Slides are real structure, unlike `.doc` pages: every chunk has one.
     assert isinstance(meta["slide_number"], int) and meta["slide_number"] >= 1

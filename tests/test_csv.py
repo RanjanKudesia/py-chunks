@@ -1,6 +1,7 @@
 from io import StringIO
 from pathlib import Path
 
+import re
 import pytest
 
 from py_chunks import get_chunks
@@ -122,8 +123,10 @@ def test_large_csv_streaming_completes(tmp_path: Path):
     lines = ["Name,Value"] + [f"row{i},{i}" for i in range(10_000)]
     path = _write_csv(tmp_path, "large.csv", "\n".join(lines) + "\n")
 
-    count = 0
-    for _ in stream_chunk_csv(str(path), rows_per_chunk=500):
-        count += 1
+    chunks = list(stream_chunk_csv(str(path), rows_per_chunk=500))
 
-    assert count == 20
+    # 500 rows are over the 6,000-character limit, so each group comes in parts.
+    assert len({c["metadata"]["row_start"] for c in chunks}) == 20
+    assert max(len(c["content"]) for c in chunks) <= 6000
+    text = "\n".join(c["content"] for c in chunks)
+    assert set(re.findall(r"row\d+", text)) == {f"row{i}" for i in range(10_000)}
