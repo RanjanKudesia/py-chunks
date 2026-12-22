@@ -9,6 +9,11 @@ summarised only by their tags.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-22
+
+No change to this package's behaviour or output. Released with `rs-chunks`
+0.7.1, which fixes a build failure in new Rust projects.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added
