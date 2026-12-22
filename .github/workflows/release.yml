@@ -20,7 +20,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15          # Apple Silicon (macos-14 retired 2026)
+          # Apple Silicon, cross-compiled: arm64 runners were unavailable for the
+          # whole 15-minute queue limit on 2026-12-22, which blocks the publish.
+          - os: macos-15-intel
             target: aarch64-apple-darwin
           - os: macos-15-intel    # Intel (macos-13 retired Dec 2025)
             target: x86_64-apple-darwin
