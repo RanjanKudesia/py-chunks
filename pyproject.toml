@@ -7,9 +7,8 @@ name = "py-chunks"
 version = "0.7.1"
 description = "Parse and chunk 36 document formats for RAG — one compiled Rust engine, zero Python dependencies"
 requires-python = ">=3.9"
-# No runtime dependencies. The Rust engine ships compiled inside the wheel and
-# vendors PDFium through the `liteparse` crate for scanned-page rasterisation,
-# so `pypdfium2` was never imported by anything here (TECH_DEBT B3) — it was a
+# No runtime dependencies. The Rust engine ships compiled inside the wheel, with
+# the PDFium library beside it for scanned-page rasterisation (build.rs), so `pypdfium2` was never imported by anything here (TECH_DEBT B3) — it was a
 # large binary wheel forced on every install for nothing.
 dependencies = []
 license = { text = "MIT" }
@@ -44,3 +43,10 @@ dev = ["openpyxl>=3.1"]
 python-source = "."
 module-name = "py_chunks._rust"
 features = ["pyo3/extension-module"]
+# PDFium and its licences, put there by build.rs. Named here because .gitignore
+# would otherwise leave them out. Wheels only: a source build downloads its own.
+include = [
+    { path = "py_chunks/libpdfium.*", format = "wheel" },
+    { path = "py_chunks/pdfium.dll", format = "wheel" },
+    { path = "py_chunks/pdfium-licenses/*", format = "wheel" },
+]

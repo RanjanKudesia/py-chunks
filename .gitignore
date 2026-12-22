@@ -5,6 +5,7 @@ py_chunks/pdfium.dll
 py_chunks/vcruntime140.dll
 py_chunks/msvcp140.dll
 py_chunks/vcruntime140_1.dll
+py_chunks/pdfium-licenses/
 
 # Python artifacts
 __pycache__/
