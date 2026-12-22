@@ -9,20 +9,23 @@ summarised only by their tags.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### Added
 - **`get_json(source, *, filename=None)`** — the whole document as structured
   data (`chunk-engine/document@1`): typed blocks in reading order, table cells
   with `rowspan` / `colspan`, formatting spans and links, list markers,
   threaded comments, footnotes, headers, footers and document properties.
-  `.docx` / `.docm` / `.dotx` / `.dotm`; other formats raise `ValueError`.
+  Every format the engine reads.
   Byte-identical with js-chunks and rs-chunks. JSON Schema:
   https://www.chunkengine.dev/schema/document-1.json
 
 - **`chunk_document(doc, *, mode=…)` / `render_markdown(doc)`** — chunks and
   markdown from a structured document (`get_json`'s dict or its JSON text,
   edited or not), with the modes and parameters of `get_chunks`. For an
-  unedited Word document the output equals `get_chunks` / `get_markdown` on
-  the file, except three documented cases. A value that is not a
+  unedited document the output equals `get_chunks` / `get_markdown` on the
+  file, except the cases listed per format below and, in Word, three
+  documented ones. A value that is not a
   `chunk-engine/document@1` document raises `RuntimeError`.
 - **`get_json`: `drawing` blocks and `paragraph` links** — a chart or shape with
   no picture is now a `drawing` block (it was missing); pictures and breaks
@@ -112,7 +115,7 @@ summarised only by their tags.
 - **JSON positions.** `.doc` documents say `pagination.basis: "breaks"`,
   `.mbox` blocks carry `location.message` and `.odp` blocks `location.slide`.
 
-### Changed — chunk output (0.7.0)
+### Changed — chunk output
 
 Measured against 0.6.4 on every test file, in every mode and markdown. Every
 text chunk gains `metadata.blocks`. Beyond that, output changed in Word and
