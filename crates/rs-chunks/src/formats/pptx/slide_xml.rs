@@ -15,7 +15,6 @@ pub fn parse_slide_xml(xml_bytes: &[u8]) -> Result<SlideContent, String> {
 
 pub(super) fn content_of(w: &Walked) -> SlideContent {
     let mut slide = SlideContent {
-        has_table: w.has_table,
         diagram_rids: w.diagram_rids.clone(),
         chart_rids: w.chart_rids.clone(),
         ..SlideContent::default()
@@ -23,7 +22,13 @@ pub(super) fn content_of(w: &Walked) -> SlideContent {
     for item in &w.items {
         match item {
             Item::Shape { is_title, paras } => {
-                let combined = paras.iter().map(|p| p.plain()).collect::<Vec<_>>().join("\n").trim().to_string();
+                let combined = paras
+                    .iter()
+                    .map(|p| p.plain())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .trim()
+                    .to_string();
                 if combined.is_empty() {
                     continue;
                 }
@@ -39,11 +44,18 @@ pub(super) fn content_of(w: &Walked) -> SlideContent {
             Item::Table { rows, .. } => {
                 let text = rows
                     .iter()
-                    .map(|r| r.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" | "))
+                    .map(|r| {
+                        r.iter()
+                            .map(|c| c.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    })
                     .filter(|r| !r.trim().is_empty())
                     .collect::<Vec<_>>()
                     .join("\n");
                 if !text.is_empty() {
+                    // An empty table says nothing, so it marks nothing.
+                    slide.has_table = true;
                     slide.body_paragraphs.push(text);
                 }
             }

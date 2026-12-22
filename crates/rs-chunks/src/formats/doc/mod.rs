@@ -41,7 +41,7 @@ pub(crate) fn chunk_metadata(
 ) -> serde_json::Value {
     let ctx = &record.context;
     json!({
-        "source": source,
+        "source": crate::shared::file_name(source),
         "chunk_index": chunk_index,
         "total_chunks": total,
         "blocks": record.blocks,
@@ -336,9 +336,22 @@ pub fn chunk_document(
     sentences_per_chunk: usize,
     paragraphs_per_page: usize,
 ) -> Result<Vec<Chunk>> {
-    validate_mode_args(mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page)?;
+    validate_mode_args(
+        mode,
+        window_size,
+        overlap,
+        sentences_per_chunk,
+        paragraphs_per_page,
+    )?;
     let (paragraphs, _, source) = json::paragraphs(doc);
-    let records = build_by_mode(paragraphs, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page)?;
+    let records = build_by_mode(
+        paragraphs,
+        mode,
+        window_size,
+        overlap,
+        sentences_per_chunk,
+        paragraphs_per_page,
+    )?;
     Ok(records_to_chunks(&source, records))
 }
 

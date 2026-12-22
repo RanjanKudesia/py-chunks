@@ -217,6 +217,11 @@ class TestOptionValidation:
             assert out[0]["metadata"]["blocks"] == [0, 2, 3]
         assert src[0]["metadata"]["blocks"] == [0, 2]
 
+    def test_malformed_blocks_do_not_raise(self):
+        src = [chunk("a", blocks=[1, "x", None]), chunk("b", blocks=7)]
+        out = fit_tokens(src, words, 100, min_tokens=50, respect_boundaries=False)
+        assert [c["metadata"]["blocks"] for c in out] == [[1]]
+
     def test_union_does_not_duplicate_an_equal_list_value(self):
         src = [chunk("a", tags=["x"]), chunk("b", tags=["x"])]
         out = fit_tokens(

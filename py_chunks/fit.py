@@ -101,8 +101,9 @@ def _merge_meta(a: dict, b: dict, how: str) -> dict:
     chunk names both sides' either way, ascending and without repeats.
     """
     merged = dict(a)
-    if "blocks" in a or "blocks" in b:
-        merged["blocks"] = sorted({*a.get("blocks", ()), *b.get("blocks", ())})
+    sides = [m["blocks"] for m in (a, b) if isinstance(m.get("blocks"), list)]
+    if sides:
+        merged["blocks"] = sorted({i for ids in sides for i in ids if type(i) is int})  # pylint: disable=unidiomatic-typecheck
     if how == "first":
         return merged
     for k, v in b.items():

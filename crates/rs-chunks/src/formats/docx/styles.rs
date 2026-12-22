@@ -13,6 +13,7 @@
 //!     none is written, so that is inheritable too;
 //!   * a style's NAME is not inherited — a custom style based on "Title" is not
 //!     a title — so "title" matches only the style itself.
+//!
 //! `outlineLvl` 9 is the spec's "body text": it stops the search and is never a
 //! heading.
 
@@ -104,7 +105,9 @@ impl Styles {
                 Ok(Event::Eof) | Err(_) => break,
                 _ => (None, false),
             };
-            let (Some(e), false) = (e, is_end) else { continue };
+            let (Some(e), false) = (e, is_end) else {
+                continue;
+            };
             match e.local_name().as_ref() {
                 b"style" => {
                     if let Some(id) = attr(&e, b"styleId") {
@@ -195,7 +198,9 @@ mod tests {
     #[test]
     fn numeric_ids_resolve_by_builtin_name() {
         // poi_drawing.docx: IDs "1".."4" named "heading 1".."heading 4".
-        let s = styles(r#"<w:style w:type="paragraph" w:styleId="3"><w:name w:val="heading 3"/></w:style>"#);
+        let s = styles(
+            r#"<w:style w:type="paragraph" w:styleId="3"><w:name w:val="heading 3"/></w:style>"#,
+        );
         assert_eq!(s.heading_level("3"), Some(3));
     }
 
@@ -207,7 +212,11 @@ mod tests {
                <w:style w:styleId="Title"><w:name w:val="Title"/></w:style>
                <w:style w:styleId="Sub"><w:name w:val="Sub"/><w:basedOn w:val="Title"/></w:style>"#,
         );
-        assert_eq!(s.heading_level("SectionHeading"), Some(1), "outlineLvl inherits");
+        assert_eq!(
+            s.heading_level("SectionHeading"),
+            Some(1),
+            "outlineLvl inherits"
+        );
         assert_eq!(s.heading_level("Title"), Some(1));
         assert_eq!(s.heading_level("Sub"), None, "a name is not inherited");
     }

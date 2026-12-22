@@ -71,7 +71,8 @@ fn get_chunks_from_bytes_inner(
     let ext = ext_of(filename);
     match ext.as_str() {
         "csv" | "tsv" => {
-            let (csv_mode, rows_per_chunk) = csv_params(mode, sentences_per_chunk, paragraphs_per_page);
+            let (csv_mode, rows_per_chunk) =
+                csv_params(mode, sentences_per_chunk, paragraphs_per_page);
             let delimiter = if ext == "tsv" { Some(b'\t') } else { None };
             formats::csv::chunk_from_bytes(
                 data,
@@ -86,7 +87,8 @@ fn get_chunks_from_bytes_inner(
             )
         }
         "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "xltx" | "xltm" => {
-            let (xmode, rows_per_chunk) = sheet_params(mode, sentences_per_chunk, paragraphs_per_page)?;
+            let (xmode, rows_per_chunk) =
+                sheet_params(mode, sentences_per_chunk, paragraphs_per_page)?;
             formats::xlsx::chunk_from_bytes(
                 data,
                 &ext,
@@ -304,7 +306,8 @@ fn get_chunks_with_images_from_bytes_inner(
     let ext = ext_of(filename);
     match ext.as_str() {
         "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "xltx" | "xltm" => {
-            let (xmode, rows_per_chunk) = sheet_params(mode, sentences_per_chunk, paragraphs_per_page)?;
+            let (xmode, rows_per_chunk) =
+                sheet_params(mode, sentences_per_chunk, paragraphs_per_page)?;
             formats::xlsx::chunk_with_images_from_bytes(
                 data,
                 &ext,
@@ -475,17 +478,32 @@ fn ext_of(file_path: &str) -> String {
 /// `sentences_per_chunk`.
 fn csv_params(mode: &str, sentences_per_chunk: usize, paragraphs_per_page: usize) -> (&str, usize) {
     let csv_mode = if mode == "default" { "row" } else { mode };
-    let rows = if csv_mode == "page_aware" { paragraphs_per_page } else { csv_rows_per_chunk(sentences_per_chunk) };
+    let rows = if csv_mode == "page_aware" {
+        paragraphs_per_page
+    } else {
+        csv_rows_per_chunk(sentences_per_chunk)
+    };
     (csv_mode, rows)
 }
 
 /// `get_chunks`' mode and row count for spreadsheets: `default` is `row`;
 /// `sentences_per_chunk == 3` is the Python default and means one row (a
 /// deliberate 3 is unreachable — see the doc comment on `get_chunks`).
-fn sheet_params(mode: &str, sentences_per_chunk: usize, paragraphs_per_page: usize) -> Result<(&str, usize)> {
+fn sheet_params(
+    mode: &str,
+    sentences_per_chunk: usize,
+    paragraphs_per_page: usize,
+) -> Result<(&str, usize)> {
     let xmode = if mode == "default" { "row" } else { mode };
     check_spreadsheet_page_arg(xmode, paragraphs_per_page)?;
-    Ok((xmode, if sentences_per_chunk == 3 { 1 } else { sentences_per_chunk }))
+    Ok((
+        xmode,
+        if sentences_per_chunk == 3 {
+            1
+        } else {
+            sentences_per_chunk
+        },
+    ))
 }
 
 fn csv_rows_per_chunk(sentences_per_chunk: usize) -> usize {
@@ -559,7 +577,8 @@ fn get_chunks_inner(
     match ext.as_str() {
         // ── Delimited text ──────────────────────────────────────────────
         "csv" | "tsv" => {
-            let (csv_mode, rows_per_chunk) = csv_params(mode, sentences_per_chunk, paragraphs_per_page);
+            let (csv_mode, rows_per_chunk) =
+                csv_params(mode, sentences_per_chunk, paragraphs_per_page);
             let delimiter = if ext == "tsv" { Some(b'\t') } else { None };
             formats::csv::chunk(
                 file_path,
@@ -575,7 +594,8 @@ fn get_chunks_inner(
         }
         // ── Spreadsheets (calamine) ─────────────────────────────────────
         "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "xltx" | "xltm" => {
-            let (xmode, rows_per_chunk) = sheet_params(mode, sentences_per_chunk, paragraphs_per_page)?;
+            let (xmode, rows_per_chunk) =
+                sheet_params(mode, sentences_per_chunk, paragraphs_per_page)?;
             formats::xlsx::chunk(
                 file_path,
                 xmode,
@@ -752,43 +772,14 @@ fn get_markdown_inner(file_path: &str) -> Result<String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn panic_boundary_converts_panics_to_parse_errors() {
-        let err = catch_parser_panics::<()>(|| panic!("boom at offset 42")).unwrap_err();
-        match err {
-            ChunkError::Parse(m) => {
-                assert!(
-                    m.contains("internal parser panic"),
-                    "unexpected message: {m}"
-                );
-                assert!(m.contains("boom at offset 42"), "payload lost: {m}");
-            }
-            other => panic!("expected Parse, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn panic_boundary_passes_results_through() {
-        assert!(catch_parser_panics(|| Ok(7)).is_ok_and(|v| v == 7));
-        assert!(matches!(
-            catch_parser_panics::<()>(|| Err(ChunkError::InvalidArg("x".into()))),
-            Err(ChunkError::InvalidArg(_))
-        ));
-    }
-}
-
 /// Formats that emit the structured document (`crate::document`). Grows as
 /// each format gains a native builder; everything else is `Unsupported`
 /// rather than a JSON wrapper around its markdown, which would lose exactly
 /// the structure this output exists to keep.
 pub const JSON_FORMATS: &[&str] = &[
-    "docx", "docm", "dotx", "dotm", "pdf", "pptx", "potx", "potm", "ppsx", "ppsm", "xlsx", "xls", "xlsm", "xlsb", "ods",
-    "xltx", "xltm", "csv", "tsv", "html", "htm", "epub", "md", "txt", "eml", "mbox", "msg", "odt", "odp", "rtf", "ipynb",
-    "json", "jsonl", "ndjson", "doc", "ppt",
+    "docx", "docm", "dotx", "dotm", "pdf", "pptx", "potx", "potm", "ppsx", "ppsm", "xlsx", "xls",
+    "xlsm", "xlsb", "ods", "xltx", "xltm", "csv", "tsv", "html", "htm", "epub", "md", "txt", "eml",
+    "mbox", "msg", "odt", "odp", "rtf", "ipynb", "json", "jsonl", "ndjson", "doc", "ppt",
 ];
 
 /// The structured document for a file's bytes, as compact JSON
@@ -799,8 +790,12 @@ pub fn get_json_from_bytes(data: &[u8], filename: &str) -> Result<String> {
         let mut doc = match ext.as_str() {
             "docx" | "docm" | "dotx" | "dotm" => formats::docx::to_document_from_bytes(data)?,
             "pdf" => formats::pdf::to_document_from_bytes(data)?,
-            "pptx" | "potx" | "potm" | "ppsx" | "ppsm" => formats::pptx::to_document_from_bytes(data)?,
-            "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "xltx" | "xltm" => formats::xlsx::to_document_from_bytes(data, &ext)?,
+            "pptx" | "potx" | "potm" | "ppsx" | "ppsm" => {
+                formats::pptx::to_document_from_bytes(data)?
+            }
+            "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "xltx" | "xltm" => {
+                formats::xlsx::to_document_from_bytes(data, &ext)?
+            }
             "csv" => formats::csv::to_document_from_bytes(data, None)?,
             "tsv" => formats::csv::to_document_from_bytes(data, Some(b'\t'))?,
             "html" | "htm" => formats::html::to_document_from_bytes(data)?,
@@ -854,13 +849,30 @@ pub fn chunk_document(
     catch_parser_panics(|| {
         let doc = crate::document::Document::from_json(json).map_err(ChunkError::Parse)?;
         match doc.format.as_str() {
-            "pdf" => formats::pdf::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
-            "docx" | "docm" | "dotx" | "dotm" => {
-                formats::docx::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page)
-            }
-            "pptx" | "potx" | "potm" | "ppsx" | "ppsm" => {
-                formats::pptx::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page)
-            }
+            "pdf" => formats::pdf::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "docx" | "docm" | "dotx" | "dotm" => formats::docx::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "pptx" | "potx" | "potm" | "ppsx" | "ppsm" => formats::pptx::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
             "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "xltx" | "xltm" => {
                 let (xmode, rows) = sheet_params(mode, sentences_per_chunk, paragraphs_per_page)?;
                 formats::xlsx::chunk_document(&doc, xmode, rows, window_size, overlap)
@@ -869,18 +881,102 @@ pub fn chunk_document(
                 let (csv_mode, rows) = csv_params(mode, sentences_per_chunk, paragraphs_per_page);
                 formats::csv::chunk_document(&doc, csv_mode, rows, window_size, overlap)
             }
-            "html" | "htm" => formats::html::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
-            "epub" => formats::epub::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
-            "md" => formats::md::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
-            "txt" => formats::txt::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
-            "eml" | "mbox" => formats::eml::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
-            "msg" => formats::msg::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
-            "odt" | "odp" => formats::odf::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
-            "rtf" => formats::rtf::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
-            "ipynb" => formats::ipynb::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
-            "json" | "jsonl" | "ndjson" => formats::json::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
-            "doc" => formats::doc::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
-            "ppt" => formats::ppt::chunk_document(&doc, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page),
+            "html" | "htm" => formats::html::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "epub" => formats::epub::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "md" => formats::md::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "txt" => formats::txt::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "eml" | "mbox" => formats::eml::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "msg" => formats::msg::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "odt" | "odp" => formats::odf::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "rtf" => formats::rtf::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "ipynb" => formats::ipynb::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "json" | "jsonl" | "ndjson" => formats::json::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "doc" => formats::doc::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
+            "ppt" => formats::ppt::chunk_document(
+                &doc,
+                mode,
+                window_size,
+                overlap,
+                sentences_per_chunk,
+                paragraphs_per_page,
+            ),
             other => Err(unsupported_document(other)),
         }
     })
@@ -894,14 +990,19 @@ pub fn render_markdown(json: &str) -> Result<String> {
         match doc.format.as_str() {
             "pdf" => Ok(formats::pdf::markdown_from_document(&doc)),
             "docx" | "docm" | "dotx" | "dotm" => formats::docx::markdown_from_document(&doc),
-            "pptx" | "potx" | "potm" | "ppsx" | "ppsm" => Ok(formats::pptx::markdown_from_document(&doc)),
-            "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "xltx" | "xltm" => formats::xlsx::markdown_from_document(&doc),
+            "pptx" | "potx" | "potm" | "ppsx" | "ppsm" => {
+                Ok(formats::pptx::markdown_from_document(&doc))
+            }
+            "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "xltx" | "xltm" => {
+                formats::xlsx::markdown_from_document(&doc)
+            }
             "csv" | "tsv" => Ok(formats::csv::markdown_from_document(&doc)),
             "html" | "htm" => Ok(formats::html::markdown_from_document(&doc)),
             "epub" => Ok(formats::epub::markdown_from_document(&doc)),
             "md" => Ok(formats::md::markdown_from_document(&doc)),
             "txt" => Ok(formats::txt::markdown_from_document(&doc)),
-            "eml" | "mbox" | "msg" | "odt" | "odp" | "rtf" | "ipynb" | "json" | "jsonl" | "ndjson" => Ok(formats::md::lower::body(&doc.blocks)),
+            "eml" | "mbox" | "msg" | "odt" | "odp" | "rtf" | "ipynb" | "json" | "jsonl"
+            | "ndjson" => Ok(formats::md::lower::body(&doc.blocks)),
             "doc" | "ppt" => Ok(formats::doc::markdown_from_document(&doc)),
             other => Err(unsupported_document(other)),
         }
@@ -913,4 +1014,33 @@ fn unsupported_document(format: &str) -> ChunkError {
         "chunking a '{format}' document is not supported yet (supported: {})",
         JSON_FORMATS.join(", ")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panic_boundary_converts_panics_to_parse_errors() {
+        let err = catch_parser_panics::<()>(|| panic!("boom at offset 42")).unwrap_err();
+        match err {
+            ChunkError::Parse(m) => {
+                assert!(
+                    m.contains("internal parser panic"),
+                    "unexpected message: {m}"
+                );
+                assert!(m.contains("boom at offset 42"), "payload lost: {m}");
+            }
+            other => panic!("expected Parse, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn panic_boundary_passes_results_through() {
+        assert!(catch_parser_panics(|| Ok(7)).is_ok_and(|v| v == 7));
+        assert!(matches!(
+            catch_parser_panics::<()>(|| Err(ChunkError::InvalidArg("x".into()))),
+            Err(ChunkError::InvalidArg(_))
+        ));
+    }
 }

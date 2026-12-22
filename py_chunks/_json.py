@@ -30,9 +30,7 @@ def get_json(source, *, filename: str | None = None) -> dict[str, Any]:
         path = Path(source)
         if not path.is_file():
             raise FileNotFoundError(f"File not found: {source}")
-        # The path as given, as `get_chunks(path)` passes it: `.doc` / `.ppt`
-        # chunks report it as `source`, and the document must say the same.
-        data, name = path.read_bytes(), filename or str(source)
+        data, name = path.read_bytes(), filename or path.name
     elif isinstance(source, (bytes, bytearray, memoryview)):
         if not filename:
             raise ValueError("filename is required when source is bytes")
@@ -70,12 +68,12 @@ def chunk_document(
     Takes the modes and parameters of ``get_chunks``. For an unedited document
     the chunks are identical to ``get_chunks`` on the file it came from; after
     an edit they follow the edit (a removed block's text is gone, reordered
-    blocks are chunked in their new order). Word documents only, for now.
+    blocks are chunked in their new order). Every format ``get_json`` reads.
 
     Raises:
         TypeError: ``doc`` is neither a dict nor a string.
-        ValueError: unknown mode or bad parameters; a format with no chunker
-            from JSON yet.
+        ValueError: unknown mode or bad parameters; an unknown
+            ``format``.
         RuntimeError: not a ``chunk-engine/document@1`` document (malformed
             JSON, another schema, an unknown block type).
     """

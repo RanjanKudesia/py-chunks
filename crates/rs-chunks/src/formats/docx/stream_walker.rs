@@ -8,9 +8,11 @@ use quick_xml::Reader;
 use crate::entities::read_event_folding_entities;
 
 use super::block_model::{DocxBlock, DocxBlockKind};
-use super::para_state::ParaState;
-use super::rich::{coalesce, Pager, Rich, RichCell, RichControl, RichRow, RichSpan, RichTable, VMerge};
 use super::harvest::{harvest_blip_embed, harvest_image_alt, harvest_note_id};
+use super::para_state::ParaState;
+use super::rich::{
+    coalesce, Pager, Rich, RichCell, RichControl, RichRow, RichSpan, RichTable, VMerge,
+};
 use super::sym_table::sym_lookup;
 use super::table_render::{render_table_inline, render_table_markdown, TableState};
 use super::xml_text::qname_eq;
@@ -195,7 +197,8 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                         }
                     }
                     b"pageBreakBefore" => {
-                        if attr_val(e).is_none_or(|v| !matches!(v.as_str(), "0" | "false" | "off")) {
+                        if attr_val(e).is_none_or(|v| !matches!(v.as_str(), "0" | "false" | "off"))
+                        {
                             pager.break_before();
                         }
                     }
@@ -280,7 +283,11 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                                 }
                             }
                             top.cur_cell_is_vmerge_continuation = !is_restart;
-                            top.vmerge = if is_restart { VMerge::Restart } else { VMerge::Continue };
+                            top.vmerge = if is_restart {
+                                VMerge::Restart
+                            } else {
+                                VMerge::Continue
+                            };
                         }
                     }
                 } else if qname_eq(name, b"p") {
@@ -383,7 +390,8 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                         // The JSON table places each image in its own cell.
                         // A clone, so the chunking path below is untouched.
                         if let Some(top) = table_stack.last_mut().filter(|_| RICH) {
-                            top.cell_images.push((rid.clone(), table_pending_alt.clone()));
+                            top.cell_images
+                                .push((rid.clone(), table_pending_alt.clone()));
                         }
                         if !table_images.iter().any(|(r, _)| *r == rid) {
                             table_images.push((rid, table_pending_alt.take()));
@@ -578,6 +586,38 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                             ps.run_raw.push('\t');
                         }
                     }
+                } else if (qname_eq(name, b"noBreakHyphen")
+                    || qname_eq(name, b"ptab")
+                    || qname_eq(name, b"cr")
+                    || qname_eq(name, b"br") && !in_paragraph)
+                    && ruby_rt_depth == 0
+                {
+                    // Characters Word writes as elements. Dropped, they joined
+                    // what stood either side: `555‑1234` read `5551234`.
+                    let ch = if qname_eq(name, b"noBreakHyphen") {
+                        '\u{2011}'
+                    } else if qname_eq(name, b"ptab") {
+                        '\t'
+                    } else {
+                        '\n'
+                    };
+                    if let Some(top) = table_stack.last_mut() {
+                        if top.in_cell {
+                            // A cell is one line of its pipe table.
+                            top.current_cell.push(if ch == '\n' { ' ' } else { ch });
+                            if RICH {
+                                top.cell_raw.push(ch);
+                            }
+                        }
+                    } else if in_paragraph {
+                        ps.runs.push(ch);
+                        if !ps.in_run {
+                            ps.runs.close(false, false);
+                        }
+                        if RICH && ps.in_run {
+                            ps.run_raw.push(ch);
+                        }
+                    }
                 } else if qname_eq(name, b"sym") && ruby_rt_depth == 0 {
                     // `<w:sym w:font="Wingdings" w:char="F04A"/>` — a glyph
                     // from a symbol font. Previously ignored entirely, so a
@@ -663,7 +703,11 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                                 }
                             }
                             top.cur_cell_is_vmerge_continuation = !is_restart;
-                            top.vmerge = if is_restart { VMerge::Restart } else { VMerge::Continue };
+                            top.vmerge = if is_restart {
+                                VMerge::Restart
+                            } else {
+                                VMerge::Continue
+                            };
                         }
                     }
                 } else if qname_eq(name, b"br") && in_paragraph {
@@ -723,7 +767,8 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                         // The JSON table places each image in its own cell.
                         // A clone, so the chunking path below is untouched.
                         if let Some(top) = table_stack.last_mut().filter(|_| RICH) {
-                            top.cell_images.push((rid.clone(), table_pending_alt.clone()));
+                            top.cell_images
+                                .push((rid.clone(), table_pending_alt.clone()));
                         }
                         if !table_images.iter().any(|(r, _)| *r == rid) {
                             table_images.push((rid, table_pending_alt.take()));
@@ -810,7 +855,10 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                     ps.italic = val != "false" && val != "0";
                 } else if RICH && ps.in_rpr && qname_eq(name, b"u") {
                     ps.underline = !matches!(attr_val(&e).as_deref(), Some("none" | "0" | "false"));
-                } else if RICH && ps.in_rpr && (qname_eq(name, b"strike") || qname_eq(name, b"dstrike")) {
+                } else if RICH
+                    && ps.in_rpr
+                    && (qname_eq(name, b"strike") || qname_eq(name, b"dstrike"))
+                {
                     ps.strike = !matches!(attr_val(&e).as_deref(), Some("0" | "false" | "off"));
                 } else if RICH && ps.in_rpr && qname_eq(name, b"vertAlign") {
                     let v = attr_val(&e);
@@ -856,7 +904,9 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                 } else if RICH && qname_eq(name, b"gridBefore") {
                     if let Some(top) = table_stack.last_mut() {
                         if top.in_tr_pr {
-                            top.col = attr_val(&e).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                            top.col = attr_val(&e)
+                                .and_then(|v| v.trim().parse().ok())
+                                .unwrap_or(0);
                         }
                     }
                 } else if sdt_pr_depth > 0 {
@@ -937,7 +987,11 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                     if RICH && !ps.run_raw.is_empty() {
                         let link_rid = (ps.in_hyperlink && !ps.hyperlink_rid.is_empty())
                             .then(|| ps.hyperlink_rid.clone());
-                        let link_anchor = if ps.in_hyperlink { ps.link_anchor.clone() } else { None };
+                        let link_anchor = if ps.in_hyperlink {
+                            ps.link_anchor.clone()
+                        } else {
+                            None
+                        };
                         ps.spans.push(RichSpan {
                             text: std::mem::take(&mut ps.run_raw),
                             bold: ps.bold,
@@ -994,25 +1048,26 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                         let col_index = top.current_row.len();
                         let raw_cell = super::runs::plain(&std::mem::take(&mut top.current_cell));
 
-                        let cell = if top.cur_cell_is_vmerge_continuation {
-                            // Repeat content from the cell above this column position.
-                            top.vmerge_col_content
-                                .get(col_index)
-                                .cloned()
-                                .unwrap_or_default()
-                        } else {
-                            raw_cell.clone()
-                        };
+                        // A merged cell repeats the text it is merged with. One
+                        // that continues nothing is a cell of its own, or its
+                        // text would be lost.
+                        let above = top
+                            .cur_cell_is_vmerge_continuation
+                            .then(|| top.vmerge_col_content.get(col_index).cloned().flatten())
+                            .flatten();
+                        let continues = above.is_some();
+                        let cell = above.unwrap_or_else(|| raw_cell.clone());
 
                         let span = top.cell_span.max(1);
                         for i in 0..span {
                             // Update vmerge_col_content for each spanned column
                             let abs_col = col_index + i;
-                            if !top.cur_cell_is_vmerge_continuation {
+                            if !continues {
                                 if top.vmerge_col_content.len() <= abs_col {
-                                    top.vmerge_col_content.resize(abs_col + 1, String::new());
+                                    top.vmerge_col_content.resize(abs_col + 1, None);
                                 }
-                                top.vmerge_col_content[abs_col] = raw_cell.clone();
+                                top.vmerge_col_content[abs_col] =
+                                    (top.vmerge == VMerge::Restart).then(|| raw_cell.clone());
                             }
                             top.current_row.push(cell.clone());
                         }
@@ -1025,7 +1080,10 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                     if let Some(top) = table_stack.last_mut() {
                         if !top.rich_row.is_empty() {
                             let cells = std::mem::take(&mut top.rich_row);
-                            top.rich_rows.push(RichRow { cells, header: top.in_header_row });
+                            top.rich_rows.push(RichRow {
+                                cells,
+                                header: top.in_header_row,
+                            });
                         }
                         if !top.current_row.is_empty() {
                             let row = std::mem::take(&mut top.current_row);
@@ -1037,7 +1095,9 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                     }
                 } else if qname_eq(name, b"tbl") {
                     if let Some(mut state) = table_stack.pop() {
-                        let rich_table = RichTable { rows: std::mem::take(&mut state.rich_rows) };
+                        let rich_table = RichTable {
+                            rows: std::mem::take(&mut state.rich_rows),
+                        };
                         if let Some(parent) = table_stack.last_mut() {
                             table_nested += 1;
                             parent.nested.push(rich_table.clone());
@@ -1051,6 +1111,9 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                                     parent.current_cell.push(' ');
                                 }
                                 parent.current_cell.push_str(&inline);
+                                // Text after the table is a new word; a
+                                // closing space is trimmed with the cell.
+                                parent.current_cell.push(' ');
                             }
                         } else {
                             let rendered = render_table_markdown(&state);
@@ -1237,7 +1300,11 @@ pub(super) fn parse_document_xml_blocks_streaming<R: Read, const RICH: bool>(
                         {
                             top.current_cell.push(' ');
                         }
-                        if RICH && top.in_cell && !top.cell_raw.is_empty() && !top.cell_raw.ends_with('\n') {
+                        if RICH
+                            && top.in_cell
+                            && !top.cell_raw.is_empty()
+                            && !top.cell_raw.ends_with('\n')
+                        {
                             top.cell_raw.push('\n');
                         }
                     }
@@ -1296,7 +1363,9 @@ fn field_type(fields: &[(String, bool)]) -> Option<String> {
 /// Record one `w:sdtPr` child on the innermost content control. Returns true
 /// when the element was one of ours.
 fn sdt_attr(e: &quick_xml::events::BytesStart<'_>, stack: &mut [RichControl]) -> bool {
-    let Some(top) = stack.last_mut() else { return false };
+    let Some(top) = stack.last_mut() else {
+        return false;
+    };
     match e.local_name().as_ref() {
         b"alias" => top.alias = attr_val(e).filter(|s| !s.is_empty()),
         b"tag" => top.tag = attr_val(e).filter(|s| !s.is_empty()),
@@ -1321,7 +1390,9 @@ fn sdt_attr(e: &quick_xml::events::BytesStart<'_>, stack: &mut [RichControl]) ->
 fn field_link(fields: &[(String, bool)]) -> Option<String> {
     let (instr, _) = fields.iter().rev().find(|(_, shown)| *shown)?;
     let mut words = instr.trim_start();
-    words = words.strip_prefix("HYPERLINK").or_else(|| words.strip_prefix("hyperlink"))?;
+    words = words
+        .strip_prefix("HYPERLINK")
+        .or_else(|| words.strip_prefix("hyperlink"))?;
     let quoted = |s: &str| -> Option<String> {
         let start = s.find('"')? + 1;
         let end = s[start..].find('"')? + start;
@@ -1347,8 +1418,14 @@ mod field_link_tests {
     #[test]
     fn hyperlink_field_urls_and_bookmarks() {
         let f = |s: &str| field_link(&[(s.to_string(), true)]);
-        assert_eq!(f(r#" HYPERLINK "http://ru.wikipedia.org/wiki/X" "#).as_deref(), Some("http://ru.wikipedia.org/wiki/X"));
-        assert_eq!(f(r#"HYPERLINK "http://a.org/p" \l "bib1" \o """#).as_deref(), Some("http://a.org/p#bib1"));
+        assert_eq!(
+            f(r#" HYPERLINK "http://ru.wikipedia.org/wiki/X" "#).as_deref(),
+            Some("http://ru.wikipedia.org/wiki/X")
+        );
+        assert_eq!(
+            f(r#"HYPERLINK "http://a.org/p" \l "bib1" \o """#).as_deref(),
+            Some("http://a.org/p#bib1")
+        );
         assert_eq!(f(r#"HYPERLINK \l "_Toc1""#).as_deref(), Some("#_Toc1"));
         assert_eq!(f(" PAGE "), None);
     }

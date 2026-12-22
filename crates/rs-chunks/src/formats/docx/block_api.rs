@@ -251,20 +251,19 @@ pub(super) fn parse_docx_blocks(bytes: &[u8]) -> Result<Vec<DocxBlock>, String> 
 
 /// The same walk, also capturing the structure the JSON document needs.
 /// Separate so chunking never pays for it.
-pub(super) fn parse_docx_blocks_rich(
-    bytes: &[u8],
-) -> Result<Walk, String> {
+pub(super) fn parse_docx_blocks_rich(bytes: &[u8]) -> Result<Walk, String> {
     parse_docx_blocks_with(bytes, true)
 }
 
 /// What one walk yields: the blocks, the page estimate, and every section's
 /// header/footer references.
-pub(super) type Walk = (Vec<DocxBlock>, super::rich::Pager, Vec<super::sections::SectionRefs>);
+pub(super) type Walk = (
+    Vec<DocxBlock>,
+    super::rich::Pager,
+    Vec<super::sections::SectionRefs>,
+);
 
-fn parse_docx_blocks_with(
-    bytes: &[u8],
-    rich: bool,
-) -> Result<Walk, String> {
+fn parse_docx_blocks_with(bytes: &[u8], rich: bool) -> Result<Walk, String> {
     let cursor = Cursor::new(bytes);
     let mut archive =
         ZipArchive::new(cursor).map_err(|e| format!("DOCX is not a valid zip archive: {e}"))?;
@@ -283,12 +282,11 @@ pub(super) fn blocks_from_archive<R: std::io::Read + std::io::Seek>(
     rich: bool,
     numbered: bool,
 ) -> Result<Walk, String> {
-    let mut archive = archive;
     // Resolve the main part through the package relationship rather than
     // guessing its name; `word/document.xml` is only Word's convention, and a
     // package that names it otherwise is still spec-legal (see
     // `resolve_main_part`).
-    let main_part = super::images_rels::resolve_main_part(&mut archive)
+    let main_part = super::images_rels::resolve_main_part(archive)
         .unwrap_or_else(|| "word/document.xml".to_string());
     let mut document_xml_file = archive
         .by_name(&main_part)
@@ -300,8 +298,8 @@ pub(super) fn blocks_from_archive<R: std::io::Read + std::io::Seek>(
         parse_document_xml_blocks_streaming::<_, false>(&mut document_xml_file)?
     };
     drop(document_xml_file);
-    let blocks = resolve_alt_chunks(&mut archive, &main_part, blocks);
-    let styles = super::styles::read(&mut archive);
+    let blocks = resolve_alt_chunks(archive, &main_part, blocks);
+    let styles = super::styles::read(archive);
     let blocks = apply_styles(blocks, &styles);
     if !numbered {
         return Ok((blocks, pager, sections));
@@ -310,7 +308,9 @@ pub(super) fn blocks_from_archive<R: std::io::Read + std::io::Seek>(
     Ok((number_paragraphs(blocks, &numbering), pager, sections))
 }
 
-pub(super) fn read_numbering<R: std::io::Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> super::numbering::Numbering {
+pub(super) fn read_numbering<R: std::io::Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+) -> super::numbering::Numbering {
     super::docx_aux::read_zip_entry(archive, "word/numbering.xml", MAX_NUMBERING_BYTES)
         .ok()
         .flatten()
@@ -325,7 +325,10 @@ const MAX_NUMBERING_BYTES: u64 = 10 * 1024 * 1024;
 /// paragraph still takes a number, a soft-line continuation does not, and a
 /// numbered heading advances the counters the list items after it continue
 /// from (poi_bug65649: item 1 is a paragraph, items 2–8 are headings).
-fn number_paragraphs(mut blocks: Vec<DocxBlock>, n: &super::numbering::Numbering) -> Vec<DocxBlock> {
+fn number_paragraphs(
+    mut blocks: Vec<DocxBlock>,
+    n: &super::numbering::Numbering,
+) -> Vec<DocxBlock> {
     use super::block_model::ListNumber;
     let mut counters = super::numbering::Counters::default();
     for b in blocks.iter_mut() {
@@ -361,7 +364,9 @@ fn apply_styles(mut blocks: Vec<DocxBlock>, styles: &super::styles::Styles) -> V
         if !matches!(b.kind, DocxBlockKind::Paragraph) {
             continue;
         }
-        let Some(id) = b.heading_style.clone() else { continue };
+        let Some(id) = b.heading_style.clone() else {
+            continue;
+        };
         let mut is_heading = docx_heading_level(Some(&id), b.outline_level).is_some();
         if !is_heading && b.outline_level.is_none() {
             if let Some(level) = styles.heading_level(&id) {
@@ -453,10 +458,14 @@ fn resolve_alt_chunks<R: std::io::Read + std::io::Seek>(
             continue;
         };
         for text in imported_text(&path, &bytes) {
-            let mut b = block.clone();
-            b.alt_chunk_rid = None;
-            b.text = text;
-            out.push(b);
+            // A paragraph per line: an imported list or table keeps its rows,
+            // and the text is held as text typed in Word is.
+            for line in super::lower::segments(&text, &[]) {
+                let mut b = block.clone();
+                b.alt_chunk_rid = None;
+                b.text = line;
+                out.push(b);
+            }
         }
     }
     out

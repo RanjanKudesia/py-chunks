@@ -160,21 +160,25 @@ pub(crate) fn build_structural_chunks(paragraphs: Vec<DocParagraph>) -> Vec<Chun
     let mut short_ctx = ChunkContext::default();
     let mut short_ids: Vec<usize> = Vec::new();
 
-    let flush_short = |out: &mut Vec<ChunkRecord>, buf: &mut String, ctx: &ChunkContext, ids: &mut Vec<usize>| {
-        let content = buf.trim().to_string();
-        buf.clear();
-        let ids = std::mem::take(ids);
-        if content.is_empty() {
-            return;
-        }
-        out.push(ChunkRecord::aggregate(
-            content,
-            "short_disconnected_paragraph",
-            "normal",
-            None,
-            ctx.clone(),
-        ).with_blocks(ids));
-    };
+    let flush_short =
+        |out: &mut Vec<ChunkRecord>, buf: &mut String, ctx: &ChunkContext, ids: &mut Vec<usize>| {
+            let content = buf.trim().to_string();
+            buf.clear();
+            let ids = std::mem::take(ids);
+            if content.is_empty() {
+                return;
+            }
+            out.push(
+                ChunkRecord::aggregate(
+                    content,
+                    "short_disconnected_paragraph",
+                    "normal",
+                    None,
+                    ctx.clone(),
+                )
+                .with_blocks(ids),
+            );
+        };
 
     for item in position(paragraphs) {
         let p = &item.paragraph;
@@ -223,13 +227,16 @@ pub(crate) fn build_structural_chunks(paragraphs: Vec<DocParagraph>) -> Vec<Chun
         // paragraph breaks). Split it so we never emit an unsplittable mega-chunk,
         // mirroring how the docx chunker recursively splits oversized paragraphs.
         for piece in split_oversized(trimmed, MAX_CHUNK_CHARS) {
-            out.push(ChunkRecord::new(
-                piece,
-                content_type,
-                paragraph_type,
-                p.heading_level,
-                item.context.clone(),
-            ).with_blocks(vec![item.json_id]));
+            out.push(
+                ChunkRecord::new(
+                    piece,
+                    content_type,
+                    paragraph_type,
+                    p.heading_level,
+                    item.context.clone(),
+                )
+                .with_blocks(vec![item.json_id]),
+            );
         }
     }
 
@@ -282,17 +289,15 @@ pub(crate) fn build_section_chunks(paragraphs: Vec<DocParagraph>) -> Vec<ChunkRe
         };
 
         if joined.len() <= MAX_SECTION_CHARS {
-            out.push(ChunkRecord::aggregate(
-                joined,
-                "section",
-                paragraph_type,
-                level,
-                ctx.clone(),
-            ).with_blocks(ids));
+            out.push(
+                ChunkRecord::aggregate(joined, "section", paragraph_type, level, ctx.clone())
+                    .with_blocks(ids),
+            );
             return;
         }
 
         let mut start = 0usize;
+        let mut first = 0usize;
         while start < joined.len() {
             // Snap to a UTF-8 char boundary so multi-byte content (e.g. '÷', CJK)
             // never triggers a mid-character slice panic on very large sections.
@@ -303,14 +308,21 @@ pub(crate) fn build_section_chunks(paragraphs: Vec<DocParagraph>) -> Vec<ChunkRe
             }
             let part = joined[start..end].trim().to_string();
             if !part.is_empty() {
-                let held = spans.iter().zip(&ids).filter(|((s, e), _)| *s < end && start < *e).map(|(_, id)| *id).collect();
-                out.push(ChunkRecord::aggregate(
-                    part,
-                    "section",
-                    paragraph_type,
-                    level,
-                    ctx.clone(),
-                ).with_blocks(held));
+                // Slices only move on, and so do the lines they hold.
+                while spans.get(first).is_some_and(|(_, e)| *e <= start) {
+                    first += 1;
+                }
+                let held = spans[first..]
+                    .iter()
+                    .zip(&ids[first..])
+                    .take_while(|((s, _), _)| *s < end)
+                    .filter(|((_, e), _)| start < *e)
+                    .map(|(_, id)| *id)
+                    .collect();
+                out.push(
+                    ChunkRecord::aggregate(part, "section", paragraph_type, level, ctx.clone())
+                        .with_blocks(held),
+                );
             }
             start = end;
         }
@@ -405,13 +417,10 @@ pub(crate) fn build_semantic_chunks(paragraphs: Vec<DocParagraph>) -> Vec<ChunkR
         if val.is_empty() {
             return;
         }
-        out.push(ChunkRecord::aggregate(
-            val,
-            "semantic",
-            para_type,
-            heading_level,
-            ctx.clone(),
-        ).with_blocks(std::mem::take(ids)));
+        out.push(
+            ChunkRecord::aggregate(val, "semantic", para_type, heading_level, ctx.clone())
+                .with_blocks(std::mem::take(ids)),
+        );
         content.clear();
     };
 
@@ -499,13 +508,16 @@ pub(crate) fn build_sliding_window_chunks(
             .map(|p| p.paragraph.content.trim().to_string())
             .collect::<Vec<_>>()
             .join("\n\n");
-        out.push(ChunkRecord::new(
-            content,
-            "sliding_window",
-            paragraph_type_str(&window[0].paragraph.paragraph_type),
-            window.iter().find_map(|p| p.paragraph.heading_level),
-            context_of(window),
-        ).with_blocks(window.iter().map(|p| p.json_id).collect()));
+        out.push(
+            ChunkRecord::new(
+                content,
+                "sliding_window",
+                paragraph_type_str(&window[0].paragraph.paragraph_type),
+                window.iter().find_map(|p| p.paragraph.heading_level),
+                context_of(window),
+            )
+            .with_blocks(window.iter().map(|p| p.json_id).collect()),
+        );
 
         if end == items.len() {
             break;
@@ -560,15 +572,18 @@ pub(crate) fn build_sentence_chunks(
             .map(|(s, _, _, _, _)| s.clone())
             .collect::<Vec<_>>()
             .join(" ");
-        out.push(ChunkRecord::new(
-            content,
-            "sentence",
-            window[0].2,
-            window[0].1,
-            // The sentence a chunk starts with fixes its position, the same
-            // rule the paragraph-shaped builders apply.
-            window[0].3.clone(),
-        ).with_blocks(window.iter().map(|s| s.4).collect()));
+        out.push(
+            ChunkRecord::new(
+                content,
+                "sentence",
+                window[0].2,
+                window[0].1,
+                // The sentence a chunk starts with fixes its position, the same
+                // rule the paragraph-shaped builders apply.
+                window[0].3.clone(),
+            )
+            .with_blocks(window.iter().map(|s| s.4).collect()),
+        );
         idx = end;
     }
 
@@ -598,13 +613,16 @@ pub(crate) fn build_page_aware_chunks(
             .collect::<Vec<_>>()
             .join("\n\n");
         if !content.is_empty() {
-            out.push(ChunkRecord::new(
-                content,
-                "page_aware",
-                paragraph_type_str(&acc[0].paragraph.paragraph_type),
-                acc.iter().find_map(|p| p.paragraph.heading_level),
-                context_of(acc),
-            ).with_blocks(acc.iter().map(|p| p.json_id).collect()));
+            out.push(
+                ChunkRecord::new(
+                    content,
+                    "page_aware",
+                    paragraph_type_str(&acc[0].paragraph.paragraph_type),
+                    acc.iter().find_map(|p| p.paragraph.heading_level),
+                    context_of(acc),
+                )
+                .with_blocks(acc.iter().map(|p| p.json_id).collect()),
+            );
         }
         acc.clear();
     };
