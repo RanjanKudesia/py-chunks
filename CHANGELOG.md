@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Seeded 2026-08 from the git history for 0.4.5 → 0.6.0; earlier releases are
 summarised only by their tags.
 
+## [Unreleased]
+
+Page keys and chunk text change in some formats, so re-index your documents.
+
+### Page numbers
+
+- Word chunks carry `page_number` in every mode, with `page_start` and
+  `page_end` when a chunk runs over several pages, and `page_break_type` when the
+  break is explicit or the page is estimated.
+- OpenDocument text and RTF chunks carry `page_start` and `page_end` when the
+  file marks its page breaks. They have no `page_number`.
+- `fit_tokens` therefore no longer merges Word chunks from different pages by
+  default. For OpenDocument text and RTF, add `page_start` to `boundary_keys` to get
+  the same.
+
+### Changed
+
+- `metadata_truncated: true` says that a header, footer, note, column name or
+  category value in a chunk's metadata was shortened.
+- `has_hidden_text` also marks hidden text in Word headers, footers, notes and
+  comments, and text of hidden PowerPoint shapes. The JSON marks the same text
+  with `hidden`.
+- Legacy `.doc` footnote and endnote marks are in the Markdown and the JSON.
+  DOCX notes referred to in table cells are marked and listed.
+- OpenDocument tables repeat merged and repeated cells as Word tables do.
+- `.odp` image chunks carry `slide_number`, `alt_text` and
+  `document_metadata`. `.ppt` speaker notes are read in files without a slide
+  index.
+- PowerPoint: `Table:` stands before the table, and in `semantic` mode a slide
+  outside every section no longer takes the section before it.
+- HTML and EPUB: of an inline SVG only its text is read; `<noscript>` is read
+  only when the page has no other text; comments give no images; a long
+  paragraph stays whole in the JSON and Markdown.
+- In email bodies, JSON values, raw notebook cells and PDF paragraphs, text
+  that looks like Markdown at the start of a line is kept as written.
+- Spreadsheets and CSV: `page_aware` gives the data inside any print area;
+  `Column N` counts the sheet's own columns; comments of old `.xls` files are
+  read; merged cells in `.ods` and in further tables of a sheet are filled; a
+  tag in a cell stays visible in the Markdown.
+- RTF titles and authors written as `\u` escapes are decoded.
+- Pictures of the same file name in one email are numbered, not dropped.
+- EPUB: the JSON names a picture as its image chunk does.
+
+### Security and robustness
+
+- Time and memory are bounded for: workbooks with very many print areas, very
+  long column names or large shared formulas; Word files with comments that are
+  never closed or very many notes and page breaks.
+- An `<svg>` or `<noscript>` that is never closed no longer loses the rest of
+  the page.
+- CSV and TSV files are refused past the same text limit as workbooks. Legacy
+  `.xls` files whose shared formulas come to more than 256 MB are refused.
+
+### Fixed
+
+- `fit_tokens(overlap=1.0)` means one token, as in js-chunks, not the whole
+  budget.
+
 ## [0.8.0] - 2026-12-29
 
 Chunk text and boundaries change in many formats, so re-index your documents.
