@@ -43,12 +43,14 @@ jobs:
 
       # The one check the Apple Silicon wheel gets before publishing: it is
       # cross-built here and cannot run on this machine.
-      - name: PDFium is in the wheel, for this architecture, and signed
+      # Apple Silicon loads only signed code; PDFium's Intel build is unsigned,
+      # which Intel Macs accept (test-wheel loads it on one).
+      - name: PDFium is in the wheel, for this architecture, and signed if it must be
         run: |
           unzip -q target/wheels/*.whl -d "$RUNNER_TEMP/unpacked"
           lib="$RUNNER_TEMP/unpacked/py_chunks/libpdfium.dylib"
           test "$(lipo -archs "$lib")" = "${{ matrix.target == 'aarch64-apple-darwin' && 'arm64' || 'x86_64' }}"
-          codesign --verify --verbose "$lib"
+          if [ "${{ matrix.target }}" = aarch64-apple-darwin ]; then codesign --verify --verbose "$lib"; fi
           test -s "$RUNNER_TEMP/unpacked/py_chunks/pdfium-licenses/pdfium.txt"
 
       - uses: actions/upload-artifact@v7
