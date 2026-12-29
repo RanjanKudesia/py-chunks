@@ -3,7 +3,9 @@
 import http.client
 import socket
 import ssl
+import sys
 import threading
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -121,6 +123,11 @@ def test_other_schemes_are_refused(call, url, allowed):
 ])
 def test_non_public_addresses_are_refused_without_connecting(host):
     with mock.patch.object(socket.socket, "connect", side_effect=AssertionError):
+        if sys.platform == "win32" and host in ("127.1", "2130706433"):
+            # Windows does not read these as addresses: no such host.
+            with pytest.raises(urllib.error.URLError):
+                get_chunks(f"http://{host}/a.txt")
+            return
         refused(f"http://{host}/a.txt{SECRET}", ALLOW)
         refused(f"https://{host}/a.txt{SECRET}", ALLOW)
 
