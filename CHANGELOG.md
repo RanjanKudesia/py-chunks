@@ -9,6 +9,8 @@ summarised only by their tags.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-30
+
 Page keys and chunk text change in some formats, so re-index your documents.
 
 ### Page numbers
@@ -565,7 +567,7 @@ shared with `js-chunks` and the Rust crate.
 Baseline for this changelog. Earlier history (0.1.x–0.4.4) predates it; see
 git tags.
 
-[Unreleased]: https://github.com/RanjanKudesia/py-chunks/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/RanjanKudesia/py-chunks/compare/v0.8.1...HEAD
 [0.6.2]: https://github.com/RanjanKudesia/py-chunks/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/RanjanKudesia/py-chunks/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/RanjanKudesia/py-chunks/compare/v0.5.0...v0.6.0
