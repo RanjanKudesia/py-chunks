@@ -24,9 +24,9 @@ use crate::chunk::Chunk;
 use crate::error::{ChunkError, Result};
 
 use super::common::{
-    cell_to_string, data_start_with_header_fallback, detect_header_row,
-    open_spreadsheet_from_bytes, read_worksheet_range, row_is_empty_public, serialize_row_kv,
-    serialize_row_values_public, Title, XlsxChunkRecord, CT_ROW, CT_SLIDING_WINDOW,
+    cell_to_string, data_start_with_header_fallback, detect_header_row, filled,
+    open_spreadsheet_from_bytes, read_worksheet_range, row_is_empty_public, row_line, Title,
+    XlsxChunkRecord, CT_ROW, CT_SLIDING_WINDOW,
 };
 use super::hidden::Hidden;
 
@@ -97,7 +97,6 @@ fn parse_sheets_for_streaming(
 
     let mut result = Vec::new();
     let mut budget = super::grid::GridBudget::default();
-    let mut readable_sheets = 0usize;
     let mut first_sheet_error: Option<String> = None;
     // Streaming must report the same skipped sheets the batch path does, or the
     // two disagree about the same workbook. (#66)
@@ -111,10 +110,7 @@ fn parse_sheets_for_streaming(
         // A sheet calamine cannot read (chart sheets, XLM macro sheets) must not
         // take the whole workbook down with it — skip it and keep going.
         let range = match read_worksheet_range(&mut workbook, &sheet_name, &mut budget) {
-            Ok(range) => {
-                readable_sheets += 1;
-                range
-            }
+            Ok(range) => range,
             Err(e) => {
                 first_sheet_error.get_or_insert(e);
                 skipped_sheets.push(sheet_name.clone());
@@ -168,10 +164,10 @@ fn parse_sheets_for_streaming(
         });
     }
 
-    // Every selected sheet failed to read: this is not an empty workbook,
+    // Nothing came out and a sheet failed to read: not an empty workbook,
     // it is an unreadable one — surface the first failure rather than
     // returning success with no chunks.
-    if readable_sheets == 0 {
+    if result.is_empty() {
         if let Some(e) = first_sheet_error {
             return Err(e);
         }
@@ -184,6 +180,7 @@ fn parse_sheets_for_streaming(
 struct RowStreamState {
     sheets: Vec<SheetData>,
     skipped_sheets: Vec<String>,
+    allow: crate::shared::Allowance,
     sheet_idx: usize,
     row_cursor: usize,
     rows_per_chunk: usize,
@@ -214,37 +211,39 @@ impl RowStreamState {
                 first_row_index,
                 actual_row_count,
                 shown_rows,
-                sheet_name,
                 sheet_index,
-                headers,
                 col_count,
+                width,
             ) = {
                 let sheet = &self.sheets[self.sheet_idx];
                 let group = &sheet.data_rows[self.row_cursor..end];
                 let include_headers = self.include_headers;
+                let allow = &mut self.allow;
                 let content = group
                     .iter()
                     .map(|(_, cells)| {
-                        if include_headers {
-                            serialize_row_kv(&sheet.headers, cells)
-                        } else {
-                            serialize_row_values_public(cells, sheet.col_count)
-                        }
+                        row_line(
+                            &sheet.headers,
+                            cells,
+                            include_headers,
+                            sheet.col_count,
+                            allow,
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
                 let first_row_index = group[0].0;
                 let actual_row_count = group.len();
+                let width = group.iter().map(|r| filled(&r.1)).max().unwrap_or(0);
                 let shown_rows: Vec<usize> = group.iter().map(|r| r.0).collect();
                 (
                     content,
                     first_row_index,
                     actual_row_count,
                     shown_rows,
-                    sheet.sheet_name.clone(),
                     sheet.sheet_index,
-                    sheet.headers.clone(),
                     sheet.col_count,
+                    width,
                 )
             };
 
@@ -258,10 +257,10 @@ impl RowStreamState {
             let mut shown = sheet.title.prefix(&mut content);
             shown.extend(shown_rows);
             let mut metadata = json!({
-                    "sheet_name": sheet_name,
+                    "sheet_name": self.allow.label(&sheet.sheet_name),
                     "sheet_index": sheet_index,
                     "row_index": first_row_index,
-                    "header_row": headers,
+                    "header_row": self.allow.header_row(&sheet.headers, width),
                     "col_count": col_count,
                     "rows_per_chunk": rows_per_chunk,
                     "actual_row_count": actual_row_count,
@@ -287,6 +286,7 @@ impl RowStreamState {
 struct SlidingWindowStreamState {
     sheets: Vec<SheetData>,
     skipped_sheets: Vec<String>,
+    allow: crate::shared::Allowance,
     sheet_idx: usize,
     window_start: usize,
     window_index: usize, // resets per sheet (mirrors build_sliding_window_chunks)
@@ -320,28 +320,31 @@ impl SlidingWindowStreamState {
                 end_row,
                 actual_row_count,
                 shown_rows,
-                sheet_name,
                 sheet_index,
-                headers,
                 col_count,
+                width,
             ) = {
                 let sheet = &self.sheets[self.sheet_idx];
                 let window = &sheet.data_rows[self.window_start..end];
                 let include_headers = self.include_headers;
+                let allow = &mut self.allow;
                 let content = window
                     .iter()
                     .map(|(_, cells)| {
-                        if include_headers {
-                            serialize_row_kv(&sheet.headers, cells)
-                        } else {
-                            serialize_row_values_public(cells, sheet.col_count)
-                        }
+                        row_line(
+                            &sheet.headers,
+                            cells,
+                            include_headers,
+                            sheet.col_count,
+                            allow,
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
                 let start_row = window.first().map(|(i, _)| *i).unwrap_or(0);
                 let end_row = window.last().map(|(i, _)| *i).unwrap_or(start_row);
                 let actual_row_count = window.len();
+                let width = window.iter().map(|r| filled(&r.1)).max().unwrap_or(0);
                 let shown_rows: Vec<usize> = window.iter().map(|r| r.0).collect();
                 (
                     content,
@@ -349,10 +352,9 @@ impl SlidingWindowStreamState {
                     end_row,
                     actual_row_count,
                     shown_rows,
-                    sheet.sheet_name.clone(),
                     sheet.sheet_index,
-                    sheet.headers.clone(),
                     sheet.col_count,
+                    width,
                 )
             };
 
@@ -369,7 +371,7 @@ impl SlidingWindowStreamState {
             let mut shown = sheet.title.prefix(&mut content);
             shown.extend(shown_rows);
             let mut metadata = json!({
-                    "sheet_name": sheet_name,
+                    "sheet_name": self.allow.label(&sheet.sheet_name),
                     "sheet_index": sheet_index,
                     "window_size": window_size,
                     "overlap": overlap,
@@ -377,7 +379,7 @@ impl SlidingWindowStreamState {
                     "window_index": window_index,
                     "start_row": start_row,
                     "end_row": end_row,
-                    "header_row": headers,
+                    "header_row": self.allow.header_row(&sheet.headers, width),
                     "col_count": col_count,
                     "chunk_index": chunk_index,
             });
@@ -498,6 +500,7 @@ pub fn stream_from_bytes(
             Backend::Row(Box::new(RowStreamState {
                 sheets,
                 skipped_sheets,
+                allow: Default::default(),
                 sheet_idx: 0,
                 row_cursor: 0,
                 rows_per_chunk,
@@ -522,6 +525,7 @@ pub fn stream_from_bytes(
             Backend::SlidingWindow(Box::new(SlidingWindowStreamState {
                 sheets,
                 skipped_sheets,
+                allow: Default::default(),
                 sheet_idx: 0,
                 window_start: 0,
                 window_index: 0,

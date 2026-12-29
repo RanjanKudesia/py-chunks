@@ -9,8 +9,7 @@ use zip::ZipArchive;
 
 use super::common::{
     cell_to_string, detect_contiguous_regions, header_below_title, parse_range_ref,
-    row_is_empty_public, serialize_row_kv, serialize_row_values_public, stamp_last, Title,
-    XlsxChunkRecord, CT_TABLE,
+    row_is_empty_public, row_line, stamp_last, widest, Title, XlsxChunkRecord, CT_TABLE,
 };
 
 #[derive(Debug, Clone)]
@@ -185,14 +184,6 @@ fn get_row_values(row: &[Data], base_col: usize, start_col: usize, end_col: usiz
         .collect()
 }
 
-fn serialize_table_row(values: &[Data], headers: &[String], include_headers: bool) -> String {
-    if include_headers {
-        serialize_row_kv(headers, values)
-    } else {
-        serialize_row_values_public(values, headers.len())
-    }
-}
-
 fn split_lines_by_max_chars(
     lines: &[(usize, String)],
     max_chunk_chars: usize,
@@ -362,7 +353,7 @@ pub fn build_table_chunks(
     }
 
     let mut chunks = Vec::new();
-    let mut readable_sheets = 0usize;
+    let mut allow = crate::shared::Allowance::default();
     let mut first_sheet_error: Option<String> = None;
     let mut skipped_sheets: Vec<String> = Vec::new();
     for sheet in book.select(&sheet_names)? {
@@ -372,10 +363,7 @@ pub fn build_table_chunks(
         // A sheet calamine cannot read (chart sheets, XLM macro sheets) must not
         // take the whole workbook down with it — skip it and keep going.
         let range = match sheet.range() {
-            Ok(range) => {
-                readable_sheets += 1;
-                range
-            }
+            Ok(range) => range,
             Err(e) => {
                 first_sheet_error.get_or_insert(e);
                 skipped_sheets.push(sheet_name.clone());
@@ -509,7 +497,13 @@ pub fn build_table_chunks(
                     if skip_empty_rows && row_is_empty_public(&values) {
                         continue;
                     }
-                    let line = serialize_table_row(&values, &table.headers, include_headers);
+                    let line = row_line(
+                        &table.headers,
+                        &values,
+                        include_headers,
+                        table.headers.len(),
+                        &mut allow,
+                    );
                     row_lines.push((abs_row, line));
                 }
             }
@@ -523,7 +517,13 @@ pub fn build_table_chunks(
                     let values =
                         get_row_values(header_row, base_col, table.start_col, table.end_col);
                     if !row_is_empty_public(&values) {
-                        let line = serialize_table_row(&values, &table.headers, include_headers);
+                        let line = row_line(
+                            &table.headers,
+                            &values,
+                            include_headers,
+                            table.headers.len(),
+                            &mut allow,
+                        );
                         row_lines.push((header_row_abs, line));
                     }
                 }
@@ -548,6 +548,13 @@ pub fn build_table_chunks(
                 let mut shown = title.prefix(&mut content);
                 shown.extend(part_rows.iter().map(|(row, _)| *row));
                 let row_count = part_rows.len();
+                // A table may start left of the sheet's first cell.
+                let width = widest(
+                    rows,
+                    base_row_index,
+                    &shown,
+                    table.start_col.saturating_sub(base_col),
+                ) + base_col.saturating_sub(table.start_col);
                 let part_start_row = part_rows
                     .first()
                     .map(|(r, _)| *r)
@@ -558,12 +565,12 @@ pub fn build_table_chunks(
                     content,
                     content_type: CT_TABLE.to_string(),
                     metadata: json!({
-                        "sheet_name": sheet_name,
+                        "sheet_name": allow.label(&sheet_name),
                         "sheet_index": sheet_index,
                         "blocks": [sheet.table_id],
-                        "table_name": table.name,
+                        "table_name": table.name.as_deref().map(|n| allow.label(n)),
                         "is_named_table": table.is_named_table,
-                        "header_row": table.headers,
+                        "header_row": allow.header_row(&table.headers, width),
                         "start_row": part_start_row,
                         "end_row": part_end_row,
                         "start_col": table.start_col,
@@ -580,10 +587,10 @@ pub fn build_table_chunks(
             }
         }
     }
-    // Every selected sheet failed to read: this is not an empty workbook,
+    // Nothing came out and a sheet failed to read: not an empty workbook,
     // it is an unreadable one — surface the first failure rather than
     // returning success with no chunks.
-    if readable_sheets == 0 {
+    if chunks.is_empty() {
         if let Some(e) = first_sheet_error {
             return Err(e);
         }
