@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from py_chunks import _rust
+from .._args import checked
 
 
 _DOCX_SUFFIXES = (".docx", ".docm", ".dotx", ".dotm")
@@ -19,23 +20,8 @@ _DOCX_MODES = {
     "page_aware",
 }
 
-# One wording per rejection, shared by every entry point — the same pattern
-# `chunkers/pptx.py` uses. The strings are the *engine's* own; `window_size` was
-# the one that diverged here ("must be > 0"), so all three entry points said
-# something the engine never says.
-_E_WINDOW = "window_size must be greater than 0"
-_E_OVERLAP = "overlap must be less than window_size"
-_E_SENTENCES = "sentences_per_chunk must be greater than 0"
-_E_PARAGRAPHS = "paragraphs_per_page must be greater than 0"
 
-
-def _validate_docx_options(
-    mode: str,
-    window_size: int,
-    overlap: int,
-    sentences_per_chunk: int,
-    paragraphs_per_page: int,
-) -> str:
+def _validate_docx_options(mode: str) -> str:
     """Path-independent half of the validation — shared with the bytes route."""
     if mode not in _DOCX_MODES:
         raise ValueError(
@@ -45,35 +31,16 @@ def _validate_docx_options(
 
     normalized_mode = "structural" if mode == "default" else mode
 
-    if normalized_mode == "sliding_window" and window_size <= 0:
-        raise ValueError(_E_WINDOW)
-    if normalized_mode == "sliding_window" and overlap >= window_size:
-        raise ValueError(_E_OVERLAP)
-    if normalized_mode == "sentence" and sentences_per_chunk <= 0:
-        raise ValueError(_E_SENTENCES)
-    if normalized_mode == "page_aware" and paragraphs_per_page <= 0:
-        raise ValueError(_E_PARAGRAPHS)
-
     return normalized_mode
 
 
-def _validate_docx_args(
-    path: Path,
-    file_path: str,
-    mode: str,
-    window_size: int,
-    overlap: int,
-    sentences_per_chunk: int,
-    paragraphs_per_page: int,
-) -> str:
+def _validate_docx_args(path: Path, file_path: str, mode: str) -> str:
     if not path.is_file():
         raise FileNotFoundError(f"DOCX file not found: {file_path}")
     if path.suffix.lower() not in _DOCX_SUFFIXES:
         raise ValueError(
             f"Expected one of {', '.join(_DOCX_SUFFIXES)}, got: {file_path}")
-    return _validate_docx_options(
-        mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page
-    )
+    return _validate_docx_options(mode)
 
 
 def _run_docx_mode(
@@ -98,6 +65,7 @@ def _run_docx_mode(
     return _rust.chunk_docx(path_str)
 
 
+@checked
 def chunk_docx(
     file_path: str,
     mode: str = "default",
@@ -116,15 +84,7 @@ def chunk_docx(
               python_ms — full trip time measured in Python (includes file I/O + Rust call)
     """
     path = Path(file_path)
-    mode = _validate_docx_args(
-        path,
-        file_path,
-        mode,
-        window_size,
-        overlap,
-        sentences_per_chunk,
-        paragraphs_per_page,
-    )
+    mode = _validate_docx_args(path, file_path, mode)
 
     py_start = time.perf_counter()
     result = _run_docx_mode(
@@ -144,6 +104,7 @@ def chunk_docx(
     return result["chunks"], timing
 
 
+@checked
 def stream_chunk_docx(
     file_path: str,
     mode: str = "default",
@@ -191,9 +152,7 @@ def stream_chunk_docx(
     # not an unimplemented feature. This used to raise `NotImplementedError:
     # Streaming for <mode> mode coming soon` and check only `window_size`,
     # leaving overlap/sentences_per_chunk/paragraphs_per_page unvalidated.
-    normalized_mode = _validate_docx_options(
-        mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page
-    )
+    normalized_mode = _validate_docx_options(mode)
 
     if normalized_mode == "semantic":
         return _rust.chunk_docx_semantic_stream(str(path))
@@ -236,6 +195,7 @@ def docx_to_markdown_with_images(file_path: str) -> tuple[str, dict[str, bytes]]
     return md, dict(image_list)
 
 
+@checked
 def chunk_docx_with_images(
     file_path: str,
     mode: str = "default",
@@ -266,22 +226,14 @@ def chunk_docx_with_images(
     elif normalized_mode == "semantic":
         chunk_list, image_list = _rust.chunk_docx_semantic_with_images(path_str)
     elif normalized_mode == "sliding_window":
-        if window_size <= 0:
-            raise ValueError(_E_WINDOW)
-        if overlap >= window_size:
-            raise ValueError(_E_OVERLAP)
         chunk_list, image_list = _rust.chunk_docx_sliding_window_with_images(
             path_str, window_size, overlap
         )
     elif normalized_mode == "sentence":
-        if sentences_per_chunk <= 0:
-            raise ValueError(_E_SENTENCES)
         chunk_list, image_list = _rust.chunk_docx_sentence_with_images(
             path_str, sentences_per_chunk
         )
     elif normalized_mode == "page_aware":
-        if paragraphs_per_page <= 0:
-            raise ValueError(_E_PARAGRAPHS)
         chunk_list, image_list = _rust.chunk_docx_page_aware_with_images(
             path_str, paragraphs_per_page
         )

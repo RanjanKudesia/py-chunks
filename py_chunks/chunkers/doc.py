@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from py_chunks import _rust
+from .._args import checked
 
 _DOC_MODES = {
     "default",
@@ -17,43 +18,14 @@ _DOC_MODES = {
     "page_aware",
 }
 
-# One wording per rejection, shared by every entry point — the same pattern
-# `chunkers/pptx.py` uses. The strings are the *engine's* own, so a caller sees
-# one sentence per mistake no matter which layer rejected it (this file used to
-# say "must be > 0" where the engine says "must be greater than 0").
-_E_WINDOW = "window_size must be greater than 0"
-_E_OVERLAP = "overlap must be less than window_size"
-_E_SENTENCES = "sentences_per_chunk must be greater than 0"
-_E_PARAGRAPHS = "paragraphs_per_page must be greater than 0"
 
-
-def _validate_doc_options(
-    mode: str,
-    window_size: int,
-    overlap: int,
-    sentences_per_chunk: int,
-    paragraphs_per_page: int,
-) -> None:
-    """Raise for argument values the requested mode cannot use.
-
-    Path-independent, so the bytes route shares it — and so do the batch,
-    streaming and with-images entry points, which all reject the same argument
-    with the same wording.
-    """
+def _validate_doc_options(mode: str) -> None:
+    """Reject a mode the format does not have; shared by every entry point."""
     if mode not in _DOC_MODES:
         raise ValueError(f"mode must be one of {sorted(_DOC_MODES)}")
-    normalized = "structural" if mode == "default" else mode
-    if normalized == "sliding_window":
-        if window_size <= 0:
-            raise ValueError(_E_WINDOW)
-        if overlap >= window_size:
-            raise ValueError(_E_OVERLAP)
-    if normalized == "sentence" and sentences_per_chunk <= 0:
-        raise ValueError(_E_SENTENCES)
-    if normalized == "page_aware" and paragraphs_per_page <= 0:
-        raise ValueError(_E_PARAGRAPHS)
 
 
+@checked
 def chunk_doc(
     file_path: str,
     mode: str = "default",
@@ -68,7 +40,7 @@ def chunk_doc(
         raise FileNotFoundError(f"DOC file not found: {file_path}")
     if path.suffix.lower() != ".doc":
         raise ValueError(f"Expected a .doc file, got: {file_path}")
-    _validate_doc_options(mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page)
+    _validate_doc_options(mode)
 
     normalized = "structural" if mode == "default" else mode
 
@@ -92,6 +64,7 @@ def chunk_doc(
     return result["chunks"], {"rust_ms": result["rust_ms"], "python_ms": python_ms}
 
 
+@checked
 def stream_chunk_doc(
     file_path: str,
     mode: str = "default",
@@ -114,7 +87,7 @@ def stream_chunk_doc(
         raise ValueError(f"Expected a .doc file, got: {file_path}")
     # Streaming skipped this entirely, so a typo'd mode silently streamed
     # *default-mode* chunks instead of raising.
-    _validate_doc_options(mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page)
+    _validate_doc_options(mode)
 
     normalized = "structural" if mode == "default" else mode
 
@@ -152,6 +125,7 @@ def doc_to_markdown_with_images(file_path: str) -> tuple[str, dict[str, bytes]]:
     return md, dict(image_list)
 
 
+@checked
 def chunk_doc_with_images(
     file_path: str,
     mode: str = "default",
@@ -170,7 +144,7 @@ def chunk_doc_with_images(
         raise FileNotFoundError(f"DOC file not found: {file_path}")
     if path.suffix.lower() != ".doc":
         raise ValueError(f"Expected a .doc file, got: {file_path}")
-    _validate_doc_options(mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page)
+    _validate_doc_options(mode)
 
     normalized = "structural" if mode == "default" else mode
     path_str = str(path)

@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from py_chunks import _rust
+from .._args import checked
 
 _TXT_MODES = {
     "default", "structural", "semantic", "section",
@@ -13,29 +14,15 @@ _TXT_MODES = {
 }
 
 
-def _validate_txt_options(
-    mode: str,
-    window_size: int,
-    overlap: int,
-    sentences_per_chunk: int,
-    paragraphs_per_page: int,
-) -> None:
+def _validate_txt_options(mode: str) -> None:
     """Path-independent half of the validation — shared with the bytes route."""
     if mode not in _TXT_MODES:
         raise ValueError(
             f"mode must be one of {sorted(_TXT_MODES)} for TXT, got: '{mode}'"
         )
-    if mode == "sliding_window":
-        if window_size <= 0:
-            raise ValueError("window_size must be greater than 0")
-        if overlap >= window_size:
-            raise ValueError("overlap must be less than window_size")
-    if mode == "sentence" and sentences_per_chunk <= 0:
-        raise ValueError("sentences_per_chunk must be greater than 0")
-    if mode == "page_aware" and paragraphs_per_page <= 0:
-        raise ValueError("paragraphs_per_page must be greater than 0")
 
 
+@checked
 def chunk_txt(
     file_path: str,
     mode: str = "default",
@@ -68,7 +55,7 @@ def chunk_txt(
         raise FileNotFoundError(f"TXT file not found: {file_path}")
     if path.suffix.lower() != ".txt":
         raise ValueError(f"Expected a .txt file, got: {file_path}")
-    _validate_txt_options(mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page)
+    _validate_txt_options(mode)
 
     py_start = time.perf_counter()
     path_str = str(path)
@@ -90,6 +77,7 @@ def chunk_txt(
     return result["chunks"], {"rust_ms": result["rust_ms"], "python_ms": python_ms}
 
 
+@checked
 def stream_chunk_txt(
     file_path: str,
     mode: str = "default",

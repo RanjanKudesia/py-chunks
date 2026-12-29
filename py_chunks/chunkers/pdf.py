@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from py_chunks import _rust
+from .._args import checked
 
 _SUPPORTED_MODES = {
     "default",
@@ -18,43 +19,21 @@ _SUPPORTED_MODES = {
 }
 
 
-def _validate_pdf_options(
-    mode: str,
-    window_size: int,
-    overlap: int,
-    sentences_per_chunk: int,
-    paragraphs_per_page: int,
-) -> None:
+def _validate_pdf_options(mode: str) -> None:
     """Path-independent half of the validation — shared with the bytes route."""
     if mode not in _SUPPORTED_MODES:
         raise ValueError(
             "mode must be 'default', 'structural', 'section', 'semantic', "
             "'sliding_window', 'sentence', or 'page_aware' for PDF"
         )
-    if mode == "sliding_window" and window_size <= 0:
-        raise ValueError("window_size must be greater than 0")
-    if mode == "sliding_window" and overlap >= window_size:
-        raise ValueError("overlap must be less than window_size")
-    if mode == "sentence" and sentences_per_chunk <= 0:
-        raise ValueError("sentences_per_chunk must be greater than 0")
-    if mode == "page_aware" and paragraphs_per_page <= 0:
-        raise ValueError("paragraphs_per_page must be greater than 0")
 
 
-def _validate_pdf_args(
-    path: Path,
-    file_path: str,
-    mode: str,
-    window_size: int,
-    overlap: int,
-    sentences_per_chunk: int,
-    paragraphs_per_page: int,
-) -> None:
+def _validate_pdf_args(path: Path, file_path: str, mode: str) -> None:
     if not path.is_file():
         raise FileNotFoundError(f"PDF file not found: {file_path}")
     if path.suffix.lower() != ".pdf":
         raise ValueError(f"Expected a .pdf file, got: {file_path}")
-    _validate_pdf_options(mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page)
+    _validate_pdf_options(mode)
 
 
 def _run_pdf_mode(
@@ -81,6 +60,7 @@ def _run_pdf_mode(
     return _rust.chunk_pdf_structural(path_str)
 
 
+@checked
 def chunk_pdf(
     file_path: str,
     mode: str = "default",
@@ -115,15 +95,7 @@ def chunk_pdf(
               python_ms - full trip time measured in Python
     """
     path = Path(file_path)
-    _validate_pdf_args(
-        path,
-        file_path,
-        mode,
-        window_size,
-        overlap,
-        sentences_per_chunk,
-        paragraphs_per_page,
-    )
+    _validate_pdf_args(path, file_path, mode)
 
     py_start = time.perf_counter()
     result = _run_pdf_mode(
@@ -143,6 +115,7 @@ def chunk_pdf(
     return result["chunks"], timing
 
 
+@checked
 def stream_chunk_pdf(
     file_path: str,
     mode: str = "default",
@@ -156,15 +129,7 @@ def stream_chunk_pdf(
     This preserves existing chunk output shape while yielding one chunk at a time.
     """
     path = Path(file_path)
-    _validate_pdf_args(
-        path,
-        file_path,
-        mode,
-        window_size,
-        overlap,
-        sentences_per_chunk,
-        paragraphs_per_page,
-    )
+    _validate_pdf_args(path, file_path, mode)
 
     return _rust.stream_pdf_chunks(
         str(path),
@@ -194,6 +159,7 @@ def pdf_to_markdown(file_path: str) -> str:
     return _rust.pdf_to_markdown(str(path))
 
 
+@checked
 def chunk_pdf_with_images(
     file_path: str,
     mode: str = "default",
@@ -213,15 +179,7 @@ def chunk_pdf_with_images(
         raw PNG bytes (deduplicated by content).
     """
     path = Path(file_path)
-    _validate_pdf_args(
-        path,
-        file_path,
-        mode,
-        window_size,
-        overlap,
-        sentences_per_chunk,
-        paragraphs_per_page,
-    )
+    _validate_pdf_args(path, file_path, mode)
     chunk_list, image_list = _rust.chunk_pdf_with_images(
         str(path),
         mode,

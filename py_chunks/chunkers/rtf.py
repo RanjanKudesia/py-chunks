@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from py_chunks import _rust
+from .._args import checked
 
 _RTF_MODES = {"default", "structural", "section", "semantic",
               "sliding_window", "sentence", "page_aware"}
@@ -26,6 +27,7 @@ def _validate(file_path: str, path: Path, mode: str) -> None:
     _validate_mode(mode)
 
 
+@checked
 def chunk_rtf(
     file_path: str,
     mode: str = "default",
@@ -55,6 +57,7 @@ def chunk_rtf(
     return result["chunks"], {"rust_ms": result["rust_ms"], "python_ms": python_ms}
 
 
+@checked
 def stream_chunk_rtf(
     file_path: str,
     mode: str = "default",

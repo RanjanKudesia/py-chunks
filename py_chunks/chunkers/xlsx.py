@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from py_chunks import _rust
+from .._args import checked
 
 # "default" is an accepted alias for "row" — the engine's dispatch arm is
 # `"row" | "default"` and `get_chunks(..., mode="default")` has always worked on
@@ -28,29 +29,12 @@ _XLSX_SUFFIXES = (".xlsx", ".xls", ".xlsm", ".xlsb", ".ods", ".xltx", ".xltm")
 _XLSX_IMAGE_SUFFIXES = (".xlsx", ".xlsm", ".xltx", ".xltm", ".xlsb", ".ods")
 
 
-def _validate_xlsx_options(
-    mode: str,
-    rows_per_chunk: int,
-    window_size: int,
-    overlap: int,
-    serialize_as: str,
-    max_chunk_chars: int,
-) -> None:
+def _validate_xlsx_options(mode: str, serialize_as: str, max_chunk_chars: int) -> None:
     """Path-independent half of the validation — shared with the bytes route."""
     if mode not in _XLSX_MODES:
         raise ValueError(
             f"mode must be one of {sorted(_XLSX_MODES)} for XLSX, got: '{mode}'"
         )
-    if rows_per_chunk < 1:
-        raise ValueError("rows_per_chunk must be greater than 0")
-    if mode == "sliding_window":
-        if window_size < 1:
-            # Canonical wording: the spreadsheet family said "must be >= 1" for
-            # this one parameter while every other format (and every other
-            # parameter here) says "must be greater than 0".
-            raise ValueError("window_size must be greater than 0")
-        if overlap >= window_size:
-            raise ValueError("overlap must be less than window_size")
     if max_chunk_chars < 1:
         raise ValueError("max_chunk_chars must be greater than 0")
     if serialize_as not in _XLSX_SERIALIZERS:
@@ -61,25 +45,17 @@ def _validate_xlsx_options(
 
 
 def _validate_xlsx_args(
-    file_path: str,
-    path: Path,
-    mode: str,
-    rows_per_chunk: int,
-    window_size: int,
-    overlap: int,
-    serialize_as: str,
-    max_chunk_chars: int,
+    file_path: str, path: Path, mode: str, serialize_as: str, max_chunk_chars: int
 ) -> None:
     if not path.is_file():
         raise FileNotFoundError(f"Spreadsheet file not found: {file_path}")
     if path.suffix.lower() not in _XLSX_SUFFIXES:
         raise ValueError(
             f"Expected one of {', '.join(_XLSX_SUFFIXES)}, got: {file_path}")
-    _validate_xlsx_options(
-        mode, rows_per_chunk, window_size, overlap, serialize_as, max_chunk_chars
-    )
+    _validate_xlsx_options(mode, serialize_as, max_chunk_chars)
 
 
+@checked
 def chunk_xlsx(
     file_path: str,
     mode: str = "row",
@@ -94,16 +70,7 @@ def chunk_xlsx(
 ) -> tuple[list[dict], dict]:
     """Chunk an XLSX file into row or table region chunks."""
     path = Path(file_path)
-    _validate_xlsx_args(
-        file_path,
-        path,
-        mode,
-        rows_per_chunk,
-        window_size,
-        overlap,
-        serialize_as,
-        max_chunk_chars,
-    )
+    _validate_xlsx_args(file_path, path, mode, serialize_as, max_chunk_chars)
 
     py_start = time.perf_counter()
     if mode == "table":
@@ -159,6 +126,7 @@ def chunk_xlsx(
     return result["chunks"], {"rust_ms": result["rust_ms"], "python_ms": python_ms}
 
 
+@checked
 def stream_chunk_xlsx(
     file_path: str,
     mode: str = "row",
@@ -172,16 +140,7 @@ def stream_chunk_xlsx(
 ):
     """Stream XLSX chunks as an iterator (batch-drain)."""
     path = Path(file_path)
-    _validate_xlsx_args(
-        file_path,
-        path,
-        mode,
-        rows_per_chunk,
-        window_size,
-        overlap,
-        "key_value",
-        max_chunk_chars,
-    )
+    _validate_xlsx_args(file_path, path, mode, "key_value", max_chunk_chars)
     return _rust.stream_xlsx_chunks(
         str(path),
         mode,
@@ -206,6 +165,7 @@ def xlsx_to_markdown(file_path: str) -> str:
     return _rust.xlsx_to_markdown(str(path))
 
 
+@checked
 def chunk_xlsx_with_images(
     file_path: str,
     mode: str = "row",
@@ -217,7 +177,8 @@ def chunk_xlsx_with_images(
     skip_empty_rows: bool = True,
     max_chunk_chars: int = 2000,
     sentences_per_chunk: int | None = None,
-    paragraphs_per_page: int | None = None,
+    # Only checked (page_aware): spreadsheets paginate by sheet region.
+    paragraphs_per_page: int | None = None,  # pylint: disable=unused-argument
 ) -> tuple[list[dict], dict[str, bytes]]:
     """Chunk a spreadsheet and extract embedded images as image chunks.
 
@@ -231,25 +192,8 @@ def chunk_xlsx_with_images(
 
     if sentences_per_chunk is not None and rows_per_chunk == 1:
         rows_per_chunk = 1 if sentences_per_chunk == 3 else sentences_per_chunk
-    # Accepted for API compatibility with get_chunks(..., mode="page_aware")
-    # and otherwise ignored — spreadsheets paginate by sheet region, not by a
-    # unit count. Ignored is not the same as unvalidated, though: 0 is a caller
-    # mistake and used to be swallowed here, uniquely among the formats. Scoped
-    # to page_aware, the only mode that would read it.
-    if normalized_mode == "page_aware" and paragraphs_per_page is not None \
-            and paragraphs_per_page <= 0:
-        raise ValueError("paragraphs_per_page must be greater than 0")
 
-    _validate_xlsx_args(
-        file_path,
-        path,
-        normalized_mode,
-        rows_per_chunk,
-        window_size,
-        overlap,
-        "key_value",
-        max_chunk_chars,
-    )
+    _validate_xlsx_args(file_path, path, normalized_mode, "key_value", max_chunk_chars)
     chunk_list, image_list = _rust.chunk_xlsx_with_images(
         str(path),
         normalized_mode,

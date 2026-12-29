@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _rust
+from ._args import checked
 
 
 def get_json(source, *, filename: str | None = None) -> dict[str, Any]:
@@ -54,6 +55,7 @@ def _as_json(doc: dict[str, Any] | str) -> str:
     raise TypeError(f"doc must be a dict or a JSON string, not {type(doc).__name__}")
 
 
+@checked
 def chunk_document(
     doc: dict[str, Any] | str,
     *,

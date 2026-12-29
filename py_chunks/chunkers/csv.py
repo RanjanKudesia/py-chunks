@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from py_chunks import _rust
+from .._args import checked
 
 _CSV_MODES = {"row", "default", "sliding_window", "page_aware"}
 # "auto" detects the encoding the way the `.txt` path always has (UTF-8 strictly
@@ -31,23 +32,11 @@ def _parse_delimiter(delimiter: str | None) -> int | None:
     raise ValueError("delimiter must be one of None, ',', '\\t', ';', or '|' for CSV")
 
 
-def _validate_csv_options(
-    mode: str,
-    rows_per_chunk: int,
-    window_size: int,
-    overlap: int,
-    encoding: str,
-) -> None:
+def _validate_csv_options(mode: str, encoding: str) -> None:
     """Path-independent half of the CSV validation — also used by the
     source-agnostic bytes entry points, so the messages stay identical."""
     if mode not in _CSV_MODES:
         raise ValueError(f"mode must be one of {sorted(_CSV_MODES)} for CSV, got: '{mode}'")
-    if rows_per_chunk < 1:
-        raise ValueError("rows_per_chunk must be greater than 0")
-    if window_size < 1:
-        raise ValueError("window_size must be greater than 0")
-    if overlap >= window_size:
-        raise ValueError("overlap must be less than window_size")
     if encoding.lower() not in _CSV_ENCODINGS:
         raise ValueError(
             "encoding must be one of 'auto', 'utf-8', 'utf-8-bom', 'latin-1', "
@@ -55,23 +44,16 @@ def _validate_csv_options(
         )
 
 
-def _validate_csv_args(
-    file_path: str,
-    path: Path,
-    mode: str,
-    rows_per_chunk: int,
-    window_size: int,
-    overlap: int,
-    encoding: str,
-) -> None:
+def _validate_csv_args(file_path: str, path: Path, mode: str, encoding: str) -> None:
     if not path.is_file():
         raise FileNotFoundError(f"CSV file not found: {file_path}")
     if path.suffix.lower() not in _CSV_SUFFIXES:
         raise ValueError(
             f"Expected one of {', '.join(_CSV_SUFFIXES)}, got: {file_path}")
-    _validate_csv_options(mode, rows_per_chunk, window_size, overlap, encoding)
+    _validate_csv_options(mode, encoding)
 
 
+@checked
 def chunk_csv(
     file_path: str,
     mode: str = "row",
@@ -84,7 +66,7 @@ def chunk_csv(
     skip_empty_rows: bool = True,
 ) -> tuple[list[dict], dict]:
     path = Path(file_path)
-    _validate_csv_args(file_path, path, mode, rows_per_chunk, window_size, overlap, encoding)
+    _validate_csv_args(file_path, path, mode, encoding)
 
     py_start = time.perf_counter()
     result = _rust.chunk_csv(
@@ -102,6 +84,7 @@ def chunk_csv(
     return result["chunks"], {"rust_ms": result["rust_ms"], "python_ms": python_ms}
 
 
+@checked
 def stream_chunk_csv(
     file_path: str,
     mode: str = "row",
@@ -114,7 +97,7 @@ def stream_chunk_csv(
     skip_empty_rows: bool = True,
 ):
     path = Path(file_path)
-    _validate_csv_args(file_path, path, mode, rows_per_chunk, window_size, overlap, encoding)
+    _validate_csv_args(file_path, path, mode, encoding)
     return _rust.stream_csv_chunks(
         str(path),
         mode,

@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from py_chunks import _rust
+from .._args import checked
 
 _JSON_MODES = {"default", "structural", "section", "semantic",
                "sliding_window", "sentence", "page_aware"}
@@ -28,6 +29,7 @@ def _validate(file_path: str, path: Path, mode: str) -> None:
     _validate_mode(mode)
 
 
+@checked
 def chunk_json(
     file_path: str,
     mode: str = "default",
@@ -57,6 +59,7 @@ def chunk_json(
     return result["chunks"], {"rust_ms": result["rust_ms"], "python_ms": python_ms}
 
 
+@checked
 def stream_chunk_json(
     file_path: str,
     mode: str = "default",

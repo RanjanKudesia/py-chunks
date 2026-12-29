@@ -32,6 +32,7 @@ from ._dispatch import (
     _validate_bytes_options,
 )
 from ._download import download
+from ._args import checked
 
 
 @dataclass
@@ -121,6 +122,7 @@ def _url_filename(url: str, filename: "str | None") -> str:
 # ── Batch entry points ───────────────────────────────────────────────────────
 
 
+@checked
 def get_chunks_from_path(
     file_path: str,
     *,
@@ -178,6 +180,7 @@ def get_chunks_from_path(
     )
 
 
+@checked
 def get_chunks_from_bytes(
     data: bytes,
     filename: str,
@@ -219,8 +222,7 @@ def get_chunks_from_bytes(
         # csv/tsv keep the caller's delimiter/encoding overrides, so they get
         # the format's own bytes entry point.
         csv_mode, rows_per_chunk, delim = _csv_bytes_args(
-            ext, mode, window_size, overlap, sentences_per_chunk,
-            paragraphs_per_page, delimiter, encoding,
+            ext, mode, sentences_per_chunk, paragraphs_per_page, delimiter, encoding,
         )
         result = _rust.chunk_csv_from_bytes(
             data, csv_mode, rows_per_chunk, window_size, overlap,
@@ -231,9 +233,7 @@ def get_chunks_from_bytes(
             return ChunksResult(chunks=chunks, images={})
         return chunks
 
-    _validate_bytes_options(
-        ext, mode, window_size, overlap, sentences_per_chunk, paragraphs_per_page
-    )
+    _validate_bytes_options(ext, mode)
 
     if list_images and ext in _CHUNKS_IMAGE_DISPATCH:
         chunk_list, image_list = _rust.get_chunks_with_images_from_bytes(
