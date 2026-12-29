@@ -23,7 +23,14 @@ Chunk text and boundaries change in many formats, so re-index your documents.
   `header_text` / `footer_text` in default and structural metadata; in CSV and
   other delimited files an opening quote with no closing quote at the end of
   the field is plain text (valid RFC 4180 files are read as before);
-  `header_row` holds at most 1,024 column names and `col_count` the real number.
+  `header_row` holds at most 1,024 column names (256 in the parts of a cut
+  chunk) and `col_count` the real number.
+- One line below a plain header no longer decides a CSV file's delimiter.
+- A sheet with a cell past row 1,048,576 or column 16,384 is unreadable and
+  listed in `skipped_sheets`; a workbook that gives nothing else raises an
+  error instead of returning an empty result.
+- Repeated column, sheet and table names are bounded for each file (CSV and
+  spreadsheets).
 - The full list: https://www.chunkengine.dev/docs/changelog
 
 ### Security
