@@ -10,7 +10,7 @@
 //! because a PDF image is identified by its object id and its reading-order
 //! position on a page rather than by its decoded bytes.
 //!
-//! # Why this is not `DefaultHasher` (TECH_DEBT #76)
+//! # Why this is not `DefaultHasher`
 //!
 //! Seven formats each had their own copy of
 //!
@@ -77,6 +77,33 @@ pub fn name_for_path(bytes: &[u8], path: &str) -> Option<String> {
     name_with_ext(bytes, ext)
 }
 
+/// The names of pictures that come with their own (file or attachment names):
+/// each keeps its name, numbered (`a.png`, `a-2.png`) where a different picture
+/// already has it. The same picture under the same name is given the same one.
+pub(crate) fn number_duplicates<'a>(
+    pictures: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+) -> Vec<String> {
+    let mut taken = std::collections::HashMap::new();
+    // The last number given to each name.
+    let mut last = std::collections::HashMap::new();
+    pictures
+        .into_iter()
+        .map(|(file, bytes)| {
+            let mut name = file.to_string();
+            let n = last.entry(file).or_insert(1);
+            while taken.get(&name).is_some_and(|&other| other != bytes) {
+                *n += 1;
+                name = match file.rsplit_once('.') {
+                    Some((stem, ext)) => format!("{stem}-{n}.{ext}"),
+                    None => format!("{file}-{n}"),
+                };
+            }
+            taken.insert(name.clone(), bytes);
+            name
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,7 +119,7 @@ mod tests {
     }
 
     /// No length prefix enters the stream — that prefix was written as a
-    /// native `usize` and is why wasm32 and 64-bit hosts disagreed (#76).
+    /// native `usize` and is why wasm32 and 64-bit hosts disagreed.
     #[test]
     fn the_hash_does_not_depend_on_a_length_prefix() {
         // Two inputs whose 4-byte and 8-byte length prefixes would differ, and

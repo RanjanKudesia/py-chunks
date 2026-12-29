@@ -198,7 +198,7 @@ pub(super) fn paragraph_events_with_images(blocks: Vec<DocxBlock>) -> Vec<ParaOr
                         });
                     } else {
                         // One item per blip, so a gallery paragraph yields every
-                        // image rather than only its first. (#13)
+                        // image rather than only its first.
                         for (rid, alt) in block.images {
                             items.push(ParaOrImage::Image {
                                 rid: Some(rid),
@@ -223,7 +223,7 @@ pub(super) fn paragraph_events_with_images(blocks: Vec<DocxBlock>) -> Vec<ParaOr
                         json_id: block.json_id,
                     }));
                 }
-                // Pictures inside table cells are content like any other. (#71)
+                // Pictures inside table cells are content like any other.
                 for (rid, alt) in block.images {
                     items.push(ParaOrImage::Image {
                         rid: Some(rid),
@@ -317,7 +317,8 @@ pub(super) fn blocks_from_archive<R: std::io::Read + std::io::Seek>(
 pub(super) fn read_numbering<R: std::io::Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
 ) -> super::numbering::Numbering {
-    super::docx_aux::read_zip_entry(archive, "word/numbering.xml", MAX_NUMBERING_BYTES)
+    let part = super::images_rels::related_part(archive, "numbering", "word/numbering.xml");
+    super::docx_aux::read_zip_entry(archive, &part, MAX_NUMBERING_BYTES)
         .ok()
         .flatten()
         .map(|x| super::numbering::Numbering::parse(&x))

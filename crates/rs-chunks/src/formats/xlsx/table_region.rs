@@ -8,9 +8,10 @@ use serde_json::json;
 use zip::ZipArchive;
 
 use super::common::{
-    cell_to_string, detect_contiguous_regions, header_below_title, parse_range_ref,
+    build_headers, detect_contiguous_regions, header_below_title, parse_range_ref,
     row_is_empty_public, row_line, stamp_last, widest, Title, XlsxChunkRecord, CT_TABLE,
 };
+use super::merged::fill_header;
 
 #[derive(Debug, Clone)]
 pub struct TableInfo {
@@ -21,7 +22,7 @@ pub struct TableInfo {
     /// An OOXML table part does (`headerRowCount`), so its first row is the
     /// header. An ODF named range does not — it is a label over a rectangle and
     /// makes no claim about headers — so an ODS-named region keeps whatever the
-    /// heuristic decided and gains only its name (TECH_DEBT #20).
+    /// heuristic decided and gains only its name.
     pub declares_header: bool,
     pub start_row: usize,
     pub end_row: usize,
@@ -185,7 +186,7 @@ fn get_row_values(row: &[Data], base_col: usize, start_col: usize, end_col: usiz
 }
 
 fn split_lines_by_max_chars(
-    lines: &[(usize, String)],
+    lines: Vec<(usize, String)>,
     max_chunk_chars: usize,
     reserved: usize,
 ) -> Vec<Vec<(usize, String)>> {
@@ -203,10 +204,10 @@ fn split_lines_by_max_chars(
         let proposed = current_len + sep_len + line_len;
         if !current.is_empty() && proposed > max_chunk_chars {
             parts.push(current);
-            current = vec![(*row_index, line.clone())];
+            current = vec![(row_index, line)];
             current_len = line_len;
         } else {
-            current.push((*row_index, line.clone()));
+            current.push((row_index, line));
             current_len = proposed;
         }
     }
@@ -215,19 +216,6 @@ fn split_lines_by_max_chars(
         parts.push(current);
     }
     parts
-}
-
-fn build_headers_from_cells(row_cells: &[Data], col_count: usize) -> Vec<String> {
-    (0..col_count)
-        .map(|idx| {
-            let value = row_cells.get(idx).map(cell_to_string).unwrap_or_default();
-            if value.trim().is_empty() {
-                format!("Column {}", idx + 1)
-            } else {
-                value
-            }
-        })
-        .collect()
 }
 
 pub(super) fn read_named_tables_for_sheet(
@@ -242,7 +230,7 @@ pub(super) fn read_named_tables_for_sheet(
     // `common.rs::get_named_table_names_for_sheet`, and it had drifted: only
     // that one knew about `.bin.rels`, so a `.xlsb` workbook with real tables
     // would have `sheet` mode list them while `table` mode reported every
-    // region unnamed (TECH_DEBT #20).
+    // region unnamed.
     // Prefer the workbook relationship: the sheet's position is not its part
     // number, so the ordinal read tables from the wrong sheet on any workbook
     // whose parts are not in sheet order (see `common::resolve_sheet_part`).
@@ -402,7 +390,7 @@ pub fn build_table_chunks(
         // `read_named_tables_for_sheet` reads OOXML *table parts*, which ODS
         // does not have — its named ranges live in `content.xml`. So `table`
         // mode reported every ODS region unnamed while `sheet` mode listed the
-        // names correctly: the same drift #20 closed for `.xlsb`, still open
+        // names correctly: the same drift already closed for `.xlsb`, still open
         // for `.ods`. It stayed invisible until a fixture existed whose named
         // range spans a data region rather than a single cell.
         //
@@ -434,13 +422,18 @@ pub fn build_table_chunks(
                 if table.headers.is_empty() {
                     let header_local = table.start_row.saturating_sub(base_row_index);
                     if let Some(header_row) = rows.get(header_local) {
-                        let header_values =
+                        let mut header_values =
                             get_row_values(header_row, base_col, table.start_col, table.end_col);
-                        table.headers = build_headers_from_cells(&header_values, col_count);
+                        fill_header(
+                            &mut header_values,
+                            &sheet.hidden.merged,
+                            table.start_row,
+                            table.start_col,
+                        );
+                        table.headers =
+                            build_headers(&[&header_values], Some(0), col_count, table.start_col);
                     } else {
-                        table.headers = (0..col_count)
-                            .map(|i| format!("Column {}", i + 1))
-                            .collect();
+                        table.headers = build_headers(&[], None, col_count, table.start_col);
                     }
                 }
             } else {
@@ -468,17 +461,26 @@ pub fn build_table_chunks(
                 header_row_abs = table.start_row + header_rel.unwrap_or(caption.skip);
                 data_start_row = header_rel.map_or(header_row_abs, |rel| table.start_row + rel + 1);
 
-                let header_cells = header_rel
+                let mut header_cells = header_rel
                     .and_then(|rel| region_rows_owned.get(rel))
                     .cloned()
                     .unwrap_or_else(|| vec![Data::Empty; col_count]);
-                table.headers = build_headers_from_cells(&header_cells, col_count);
+                fill_header(
+                    &mut header_cells,
+                    &sheet.hidden.merged,
+                    header_row_abs,
+                    table.start_col,
+                );
+                table.headers =
+                    build_headers(&[&header_cells], Some(0), col_count, table.start_col);
             }
 
             if table.headers.len() < col_count {
-                table
-                    .headers
-                    .extend((table.headers.len()..col_count).map(|i| format!("Column {}", i + 1)));
+                let named = table.headers.len();
+                table.headers.extend(
+                    (table.start_col + named..table.start_col + col_count)
+                        .map(|c| format!("Column {}", c + 1)),
+                );
             }
             if table.headers.len() > col_count {
                 table.headers.truncate(col_count);
@@ -510,7 +512,7 @@ pub fn build_table_chunks(
 
             // Header fallback, same rule the row-consuming modes apply via
             // `data_start_with_header_fallback`: a region whose only content was
-            // taken as its header still holds that content (TECH_DEBT #80).
+            // taken as its header still holds that content.
             if row_lines.is_empty() {
                 let local_header = header_row_abs.saturating_sub(base_row_index);
                 if let Some(header_row) = rows.get(local_header) {
@@ -533,8 +535,9 @@ pub fn build_table_chunks(
                 continue;
             }
 
+            // By value: a copy would hold every row's text a second time.
             let split_parts =
-                split_lines_by_max_chars(&row_lines, max_chunk_chars, title.reserved());
+                split_lines_by_max_chars(row_lines, max_chunk_chars, title.reserved());
             let is_split = split_parts.len() > 1;
             for (split_part, part_rows) in split_parts.into_iter().enumerate() {
                 if part_rows.is_empty() {

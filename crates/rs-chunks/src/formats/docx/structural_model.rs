@@ -31,7 +31,7 @@ pub(super) const SHORT_PARAGRAPH_THRESHOLD: usize = 80;
 /// 20 characters, and measuring bytes instead only moves the cliff rather than
 /// removing it. Ending on sentence-final punctuation is the script-neutral
 /// signal — `Figure 3` and `Screen Reader` do not, in any language.
-/// Cap on an assembled heading section (TECH_DEBT #91).
+/// Cap on an assembled heading section.
 ///
 /// Matches `MAX_CHUNK_CHARS` in `txt`, `html` and `md`, so a docx section is
 /// bounded the same way every other prose format is. Named separately from
@@ -108,6 +108,47 @@ pub(super) struct DocParseResult {
     pub(super) footnote_map: HashMap<String, String>,
     /// `w:id` → resolved endnote text.
     pub(super) endnote_map: HashMap<String, String>,
+    pub(super) flags: Flags,
+}
+
+/// What the chunks have to say about the header, footer and notes they carry.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Flags {
+    /// The header or footer every chunk carries was cut.
+    running_cut: bool,
+    running_hidden: bool,
+    /// The ids of the footnotes and of the endnotes holding hidden text.
+    hidden_notes: [HashSet<String>; 2],
+}
+
+/// Before the id of a note whose text there is no more room to copy.
+const DROPPED: char = '\u{1}';
+
+/// Set `metadata_truncated` on each chunk whose metadata lacks some of a
+/// header, footer or note, and `has_hidden_text` on each that carries hidden
+/// text in one.
+pub(super) fn flag_carried(chunks: &mut [crate::chunk::Chunk], flags: &Flags) {
+    for c in chunks {
+        let mut cut = flags.running_cut;
+        let mut hidden = flags.running_hidden && c.content_type != "image";
+        for (key, hidden_ids) in ["footnotes", "endnotes"].iter().zip(&flags.hidden_notes) {
+            let Some(notes) = c.metadata.get_mut(*key).and_then(Value::as_array_mut) else {
+                continue;
+            };
+            let all = notes.len();
+            notes.retain(|n| !n["id"].as_str().is_some_and(|id| id.starts_with(DROPPED)));
+            cut |= notes.len() < all;
+            hidden |= notes
+                .iter()
+                .any(|n| n["id"].as_str().is_some_and(|id| hidden_ids.contains(id)));
+        }
+        if cut {
+            c.metadata["metadata_truncated"] = true.into();
+        }
+        if hidden {
+            c.metadata["has_hidden_text"] = true.into();
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -140,26 +181,36 @@ pub(super) fn document_from_source(src: super::source::Source) -> DocParseResult
     // (Was: every file under word/media/, unused ones included.)
     let image_count: u32 = blocks.iter().map(|b| b.pictures).sum();
     let mut elements = lower_blocks_to_elements(blocks);
-    let footnote_map = aux.footnotes;
-    let endnote_map = aux.endnotes;
+    let mut footnote_map = aux.footnotes;
+    let mut endnote_map = aux.endnotes;
     // A note's text is copied into the metadata of every chunk that refers to
     // it: past the first, the copies come out of the table cells' allowance.
     let (mut budget, mut seen) = (MAX_REPEATED_BYTES, HashSet::new());
     for element in &mut elements {
         for (map, refs) in [
-            (&footnote_map, &mut element.footnote_refs),
-            (&endnote_map, &mut element.endnote_refs),
+            (&mut footnote_map, &mut element.footnote_refs),
+            (&mut endnote_map, &mut element.endnote_refs),
         ] {
-            refs.retain(|id| {
-                map.get(id).is_none_or(|text| {
+            for id in refs {
+                let fits = map.get(id.as_str()).is_none_or(|text| {
                     seen.insert(text.as_ptr()) || repeated(text, &mut budget).is_some()
-                })
-            });
+                });
+                if !fits {
+                    id.insert(0, DROPPED);
+                    map.insert(id.clone(), String::new());
+                }
+            }
         }
     }
     // The running header and footer are in every chunk's metadata.
-    let header_text = aux.header_text.map(cut_running);
-    let footer_text = aux.footer_text.map(cut_running);
+    let mut running_cut = false;
+    let mut cut = |text| {
+        let (text, short) = cut_running(text);
+        running_cut |= short;
+        text
+    };
+    let header_text = aux.header_text.map(&mut cut);
+    let footer_text = aux.footer_text.map(&mut cut);
 
     if let Some(header_text) = header_text.clone().filter(|x| !x.trim().is_empty()) {
         elements.push(DocumentElement {
@@ -200,19 +251,29 @@ pub(super) fn document_from_source(src: super::source::Source) -> DocParseResult
         doc_metadata,
         footnote_map,
         endnote_map,
+        flags: Flags {
+            running_cut,
+            running_hidden: aux.running_hidden,
+            hidden_notes: [aux.hidden_footnotes, aux.hidden_endnotes],
+        },
     }
 }
 
 /// Far longer than any header that is printed on a page.
 const MAX_RUNNING_BYTES: usize = 16 << 10;
 
-pub(crate) fn cut_running(mut text: String) -> String {
-    let mut end = text.len().min(MAX_RUNNING_BYTES);
+/// The text, and whether it was cut; a cut one ends in ` […]`.
+pub(crate) fn cut_running(mut text: String) -> (String, bool) {
+    if text.len() <= MAX_RUNNING_BYTES {
+        return (text, false);
+    }
+    let mut end = MAX_RUNNING_BYTES;
     while !text.is_char_boundary(end) {
         end -= 1;
     }
     text.truncate(end);
-    text
+    text.push_str(" [\u{2026}]");
+    (text, true)
 }
 
 /// Each element is on its block's page (`rich::Pager` with a saved layout,
@@ -241,7 +302,7 @@ fn lower_blocks_to_elements(raw: Vec<DocxBlock>) -> Vec<DocumentElement> {
                         prov: block.prov(),
                     });
                 }
-                // Pictures inside table cells are content like any other. (#71)
+                // Pictures inside table cells are content like any other.
                 for (rid, alt) in &block.images {
                     out.push(DocumentElement {
                         content_type: ContentType::Image,
@@ -309,7 +370,7 @@ fn lower_blocks_to_elements(raw: Vec<DocxBlock>) -> Vec<DocumentElement> {
                     // blip rides along on the element above — the rest were
                     // dropped. poi_VariousPictures.docx puts five drawings in
                     // one <w:p>, and because the first is an .wmf we cannot
-                    // decode, it returned NO images at all. (#13)
+                    // decode, it returned NO images at all.
                     for (k, (rid, alt)) in block.images.iter().enumerate().skip(1) {
                         out.push(DocumentElement {
                             content_type: ContentType::Image,

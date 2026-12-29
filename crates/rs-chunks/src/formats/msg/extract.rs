@@ -12,7 +12,7 @@ use encoding_rs::{Encoding, BIG5, GBK, SHIFT_JIS, UTF_8, WINDOWS_1251, WINDOWS_1
 
 use super::rtf::compressed_rtf_to_text;
 use crate::formats::html::to_markdown::html_to_markdown_str;
-use crate::formats::md::inline::{literal, literal_address};
+use crate::formats::md::inline::{literal, literal_address, plain_lines};
 
 type Cfb<'a> = cfb::CompoundFile<std::io::Cursor<&'a [u8]>>;
 
@@ -301,7 +301,7 @@ fn read_recipients(cfb: &mut Cfb<'_>, parent: &str, codepage: u32, doc: &mut Msg
     for st in storages {
         let prefix = format!("{parent}/{st}");
         let name = read_string(cfb, &prefix, PID_RECIP_NAME, codepage);
-        // Same rule as the sender: an Exchange DN is not an address. (#47)
+        // Same rule as the sender: an Exchange DN is not an address.
         let addr_type = read_string(cfb, &prefix, PID_RECIP_ADDRTYPE, codepage);
         let email = usable_email(None, read_string(cfb, &prefix, PID_RECIP_SMTP, codepage))
             .or_else(|| {
@@ -424,7 +424,7 @@ fn read_attachments(
         }
         // Non-embedded attachments: read the bytes so image attachments can be
         // returned by `list_images`, which was a no-op for .msg while .eml has
-        // always supported it. tika_test-outlook2003.msg carries 11 JPEGs. (#48)
+        // always supported it. tika_test-outlook2003.msg carries 11 JPEGs.
         if method != 5 {
             if let Some(bytes) = read_binary(cfb, &prefix, PID_ATTACH_DATA) {
                 if !bytes.is_empty() {
@@ -461,7 +461,7 @@ fn read_body(
     // 1) Plain body — cleanest for chunking, present in almost all messages.
     if let Some(b) = read_string(cfb, prefix, PID_BODY, codepage) {
         if !b.trim().is_empty() {
-            return Ok(Some(literal(&b)));
+            return Ok(Some(plain_lines(&literal(&b)).into_owned()));
         }
     }
     // 2) HTML body → text.
@@ -636,7 +636,7 @@ fn extract_message(
     // From (name + best-available email).
     let from_name = read_string(cfb, prefix, PID_SENDER_NAME, codepage);
     // PidTagSenderSmtpAddress is SMTP by definition; PidTagSenderEmailAddress
-    // is only an address when the addr-type says so. (#47)
+    // is only an address when the addr-type says so.
     let sender_addr_type = read_string(cfb, prefix, PID_SENDER_ADDRTYPE, codepage);
     let from_email = usable_email(None, read_string(cfb, prefix, PID_SENDER_SMTP, codepage))
         .or_else(|| {

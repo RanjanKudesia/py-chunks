@@ -81,13 +81,13 @@ fn build_records(
 }
 
 /// What every HTML mode and the markdown read: the text decoded, comments
-/// removed, parsed into blocks. Blank text has none (TECH_DEBT T6).
+/// removed, parsed into blocks. Blank text has none.
 pub(crate) fn blocks_of(bytes: &[u8]) -> Vec<common::HtmlBlock> {
     let text = decode_html(bytes);
     if text.trim().is_empty() {
         return Vec::new();
     }
-    let mut blocks = common::parse_html_blocks(&common::remove_comments(&text));
+    let mut blocks = common::parse_page(&text);
     number(&mut blocks, 0);
     blocks
 }
@@ -118,7 +118,9 @@ pub(crate) fn records_from_blocks(
     sentences_per_chunk: usize,
     paragraphs_per_page: usize,
 ) -> std::result::Result<Vec<ChunkRecordInput>, String> {
-    // Here, not in the parser: the markdown and the JSON keep a table whole.
+    // Here, not in the parser: the markdown and the JSON keep a block whole.
+    // A table or a code block is cut only over the limit on any chunk, prose
+    // over the usual one.
     let blocks = blocks
         .into_iter()
         .filter(|b| b.block_type != common::HtmlBlockType::Image)
@@ -127,7 +129,13 @@ pub(crate) fn records_from_blocks(
                 common::HtmlBlockType::Table | common::HtmlBlockType::Code => {
                     crate::shared::cap_block(&b.content)
                 }
-                _ => vec![b.content.clone()],
+                _ if b.content.chars().count() <= common::MAX_CHUNK_CHARS => {
+                    vec![b.content.clone()]
+                }
+                _ => crate::shared::split_block_on_lines_and_sentences(
+                    &b.content,
+                    common::MAX_CHUNK_CHARS,
+                ),
             };
             parts.into_iter().map(move |content| common::HtmlBlock {
                 content,
@@ -331,7 +339,7 @@ pub fn chunk_with_images(
 pub fn to_markdown(file_path: &str) -> Result<String> {
     ensure_html(file_path)?;
     // Read bytes, not a String: `read_to_string` rejects any document that is
-    // not UTF-8, which is how a windows-1251 page became an `io::Error` (C7).
+    // not UTF-8, which is how a windows-1251 page became an `io::Error`.
     let bytes = fs::read(file_path).map_err(ChunkError::Io)?;
     Ok(html_to_markdown_str(&decode_html(&bytes)))
 }

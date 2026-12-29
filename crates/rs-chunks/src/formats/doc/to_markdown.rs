@@ -1,3 +1,7 @@
+use std::borrow::Cow;
+
+use super::notes;
+use super::tables::DocTable;
 use super::text_extractor::{DocParagraph, ParagraphType, NOTES_LABEL};
 use crate::formats::md::inline::escape_block_start;
 
@@ -12,10 +16,26 @@ pub(crate) fn render_paragraphs_markdown(paragraphs: Vec<DocParagraph>) -> Strin
             rendered.push(format!("> **Notes:** {}", text.replace('\n', " ")));
             continue;
         }
+        if let Some(label) = notes::definition(&p.marks) {
+            // Whatever the paragraph was taken for, it is the note's text.
+            let text = escape_block_start(p.content.trim()).into_owned();
+            let rest: Vec<_> = p.marks[1..].to_vec();
+            rendered.push(format!("{label}{}", notes::insert(&text, &rest)));
+            continue;
+        }
+        let marked = match (&p.table_rows, p.marks.is_empty()) {
+            (_, true) => Cow::Borrowed(p.content.as_str()),
+            (Some(rows), false) => {
+                let mut rows = rows.clone();
+                notes::insert_cells(&mut rows, &p.marks);
+                DocTable { rows }.to_markdown().into()
+            }
+            (None, false) => notes::insert(&p.content, &p.marks).into(),
+        };
         match p.paragraph_type {
             ParagraphType::PageBreak => rendered.push("\n\n---\n\n".to_string()),
             ParagraphType::Heading(level) => {
-                let content = p.content.trim();
+                let content = marked.trim();
                 if content.is_empty() {
                     continue;
                 }
@@ -27,27 +47,27 @@ pub(crate) fn render_paragraphs_markdown(paragraphs: Vec<DocParagraph>) -> Strin
                 rendered.push(line);
             }
             ParagraphType::ListItem => {
-                let content = p.content.trim();
+                let content = marked.trim();
                 if content.is_empty() {
                     continue;
                 }
                 // Two spaces per level is the Markdown convention the shared
                 // list parser reads back, so nesting survives a round trip
-                // (TECH_DEBT #12, and #27 for the same rule in the md engine).
+                // (the md engine follows the same rule).
                 let indent = "  ".repeat(p.list_level.unwrap_or(0) as usize);
                 rendered.push(format!("{indent}- {}", escape_block_start(content)));
             }
             ParagraphType::Table => {
                 // The content is already a Markdown pipe table — the extractor
-                // assembles it from the cell and row marks (TECH_DEBT #12).
-                let content = p.content.trim();
+                // assembles it from the cell and row marks.
+                let content = marked.trim();
                 if content.is_empty() {
                     continue;
                 }
                 rendered.push(content.to_string());
             }
             ParagraphType::Normal => {
-                let content = p.content.trim();
+                let content = marked.trim();
                 if content.is_empty() {
                     continue;
                 }
@@ -115,7 +135,7 @@ pub(super) fn to_markdown_with_images_bytes(
     // Footnotes, headers/footers, comments, endnotes and text boxes go last,
     // exactly where `to_markdown` puts them — so stripping every `![](…)` line
     // from this output yields `to_markdown` byte for byte. Omitting them is
-    // what made asking for images return less text than not asking (L5).
+    // what made asking for images return less text than not asking.
     paragraphs.extend(side_stories);
 
     let mut image_out: crate::chunk::ExtractedImages = Vec::new();

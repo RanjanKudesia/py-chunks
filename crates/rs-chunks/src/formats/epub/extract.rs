@@ -4,9 +4,7 @@
 use serde_json::json;
 
 use super::package::EpubPackage;
-use crate::formats::html::common::{
-    parse_html_blocks, remove_comments, ChunkRecordInput, HtmlBlock, HtmlBlockType,
-};
+use crate::formats::html::common::{parse_page, ChunkRecordInput, HtmlBlock, HtmlBlockType};
 use crate::formats::html::to_markdown::blocks_to_markdown;
 use crate::formats::html::{blocks_of, number, records_from_blocks};
 
@@ -51,7 +49,7 @@ pub(crate) fn doc_metadata(pkg: &EpubPackage, spine_count: usize) -> serde_json:
         // two different counts under one name is the trap.
         "skipped_spine_items": pkg.skipped_spine_items,
         // Plural forms carry EVERY value. The singular fields above keep the
-        // first, so existing consumers are unaffected. (#38)
+        // first, so existing consumers are unaffected.
         "creators": pkg.creators,
         "identifiers": pkg.identifiers,
         "publishers": pkg.publishers,
@@ -59,7 +57,7 @@ pub(crate) fn doc_metadata(pkg: &EpubPackage, spine_count: usize) -> serde_json:
         "subjects": pkg.subjects,
         "languages": pkg.languages,
         // The book's own chapter list, so a consumer gets titles even when the
-        // XHTML uses no heading tags. (#39)
+        // XHTML uses no heading tags.
         "toc": pkg.toc.iter().map(|(t, h)| json!({ "title": t, "href": h })).collect::<Vec<_>>(),
     })
 }
@@ -104,8 +102,8 @@ pub(crate) fn chunk_chapters(
     };
     let mut out: Vec<ChunkRecordInput> = Vec::new();
     for (spine_index, chapter) in chapters.into_iter().enumerate() {
-        // Genuine parse failures propagate (TECH_DEBT L14); an empty chapter
-        // is `Ok(vec![])`, not an error (T6).
+        // Genuine parse failures propagate; an empty chapter
+        // is `Ok(vec![])`, not an error.
         let mut records = records_from_blocks(
             chapter.blocks,
             mode,
@@ -121,7 +119,7 @@ pub(crate) fn chunk_chapters(
                 map.insert("spine_index".to_string(), json!(spine_index));
                 map.insert("href".to_string(), json!(chapter.href));
                 // A TOC's link list reads exactly like prose once chunked.
-                // Flag it so retrieval can skip it. (#40)
+                // Flag it so retrieval can skip it.
                 map.insert("is_navigation".to_string(), json!(chapter.navigation));
             }
         }
@@ -136,7 +134,7 @@ pub fn package_to_markdown(pkg: &EpubPackage) -> String {
         pkg.title.as_deref(),
         pkg.spine
             .iter()
-            .map(|doc| parse_html_blocks(&remove_comments(&String::from_utf8_lossy(&doc.bytes)))),
+            .map(|doc| parse_page(&String::from_utf8_lossy(&doc.bytes))),
     )
 }
 
@@ -174,6 +172,7 @@ pub(crate) fn book_markdown(
 #[cfg(test)]
 mod book_markdown_tests {
     use super::*;
+    use crate::formats::html::common::parse_html_blocks;
 
     #[test]
     fn chapter_headings_sit_under_the_book_title() {

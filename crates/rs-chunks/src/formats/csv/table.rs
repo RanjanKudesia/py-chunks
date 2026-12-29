@@ -7,6 +7,7 @@ use csv::{ReaderBuilder, Trim};
 
 use super::common::{cell_records, decode_to_utf8, sniff_delimiter};
 use super::tsv_quotes::StrayQuotes;
+use crate::formats::xlsx::{check_text, text_budget};
 
 #[derive(Clone)]
 pub(crate) struct Table {
@@ -34,7 +35,7 @@ impl Table {
             encoding: encoding.to_string(),
             no_data_line,
         };
-        // Blank input parses fine and holds nothing (TECH_DEBT T6); it must
+        // Blank input parses fine and holds nothing; it must
         // not reach delimiter detection or become a header row.
         if text.trim().is_empty() {
             return Ok(table);
@@ -48,6 +49,10 @@ impl Table {
             .flexible(true)
             .has_headers(false)
             .from_reader(input);
+        // The same limit as a workbook's cells, for every copy made of them.
+        let (mut text_bytes, mut filled) = (0usize, 0usize);
+        // The filled cells there were when the text went over.
+        let mut over = None;
         for (i, record) in cell_records(reader).enumerate() {
             let record = record.map_err(|err| {
                 if i == 0 {
@@ -56,7 +61,18 @@ impl Table {
                     format!("Failed to read CSV row: {err}")
                 }
             })?;
-            table.records.push(record);
+            text_bytes += record.iter().map(String::len).sum::<usize>();
+            filled += record.iter().filter(|c| !c.is_empty()).count();
+            // Once over, the rest is only counted, for the message.
+            if over.is_some() || text_bytes > text_budget(filled) {
+                over.get_or_insert(filled);
+                table.records = Vec::new();
+            } else {
+                table.records.push(record);
+            }
+        }
+        if let Some(filled) = over {
+            check_text(text_bytes, filled)?;
         }
         Ok(table)
     }

@@ -107,7 +107,8 @@ fn normalize_doc_char(ch: char) -> Option<char> {
         // is never document text — some `.doc` files (e.g. large ones padded to
         // size) have piece-table runs pointing at NUL padding, which must not
         // leak into the extracted text as an unsplittable binary blob.
-        '\x00'..='\x06' | '\x08' | '\x0E'..='\x1F' | '\x7F' => None,
+        // U+FDEF is a noncharacter, kept for note marks (`notes`).
+        '\x00'..='\x06' | '\x08' | '\x0E'..='\x1F' | '\x7F' | '\u{FDEF}' => None,
         other => Some(other),
     }
 }
@@ -213,7 +214,7 @@ pub fn parse_pieces_range(
     let pcd_start = cp_bytes;
     // `ccp_text` is the exclusive CP limit; `cp_from` the inclusive start. The
     // main text is [0, ccpText), and each later story is its own slice of the
-    // same piece table — see [MS-DOC] 2.5.4. (#70)
+    // same piece table — see [MS-DOC] 2.5.4.
     let cp_hi = ccp_text.max(0) as u32;
     let cp_lo = cp_from;
     let mut pieces = Vec::with_capacity(n);
@@ -269,7 +270,7 @@ pub fn parse_pieces_range(
 /// A `.doc`'s CP space runs main text, then footnotes, headers/footers,
 /// annotations, endnotes and text boxes, each with its own length in the FIB.
 /// Only the main text was ever read, so on sample.doc a footnote block, a
-/// header and a text box holding a whole table were silently dropped. (#70)
+/// header and a text box holding a whole table were silently dropped.
 pub fn reconstruct_story(
     word_doc: &[u8],
     table_stream: &[u8],
@@ -307,7 +308,7 @@ const MAX_STORY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Decode a piece list into text plus the CP→byte map.
 pub fn reconstruct_from_pieces(word_doc: &[u8], pieces: &[Piece]) -> ReconstructedText {
-    reconstruct_without(word_doc, pieces, &[])
+    reconstruct_without(word_doc, pieces, &[], &[])
 }
 
 /// As [`reconstruct_from_pieces`], without the characters stored in `deleted`
@@ -317,9 +318,16 @@ pub(super) fn reconstruct_without(
     word_doc: &[u8],
     pieces: &[Piece],
     deleted: &[(u32, u32)],
+    marks: &[(u32, String)],
 ) -> ReconstructedText {
-    let mut text = String::new();
-    let mut cp_to_byte = Vec::new();
+    // Room for one byte a character, which all but a mangled table stays in.
+    let chars: usize = pieces
+        .iter()
+        .map(|p| (p.cp_end - p.cp_start) as usize)
+        .sum();
+    let chars = chars.min(word_doc.len());
+    let mut text = String::with_capacity(chars);
+    let mut cp_to_byte = Vec::with_capacity(chars);
     // The story's first paragraph starts at its first CP. Every `\r` and every
     // cell mark `\x07` ends a Word paragraph, so the next CP starts one — CPs
     // are counted over *source* characters, including the ones
@@ -334,6 +342,12 @@ pub(super) fn reconstruct_without(
         |ch: char, fc: usize, cp: u32, text: &mut String, cp_to_byte: &mut Vec<usize>| {
             if !matches!(ch, '\r' | '\x07' | '\x0C') && is_deleted(fc) {
                 return;
+            }
+            // A note mark goes before the character that refers to the note.
+            if let Ok(i) = marks.binary_search_by_key(&cp, |m| m.0) {
+                text.push('\u{FDEF}');
+                text.push_str(&marks[i].1);
+                text.push('\u{FDEF}');
             }
             if let Some(ch) = normalize_doc_char(ch) {
                 cp_to_byte.push(text.len());
@@ -428,7 +442,7 @@ mod tests {
             fc: 0,
             compressed: true,
         }];
-        let text = reconstruct_without(b"abXX\rcdXe", &pieces, &[(2, 5), (7, 8)]);
+        let text = reconstruct_without(b"abXX\rcdXe", &pieces, &[(2, 5), (7, 8)], &[]);
         assert_eq!(text.text, "ab\rcde");
     }
 }

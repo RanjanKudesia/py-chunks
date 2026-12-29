@@ -1,3 +1,4 @@
+use super::notes;
 use super::paragraph_props::ParagraphProp;
 use super::piece_table::ReconstructedText;
 use super::stylesheet::{StyleKind, StyleSheet};
@@ -26,24 +27,29 @@ pub struct DocParagraph {
     /// pagination, so this is every page boundary the file actually declares.
     /// `.ppt` uses the true slide ordinal — *not* a count of the emitted
     /// separators, which skip text-free slides and would misnumber exactly the
-    /// way TECH_DEBT #19 did.
+    /// way image attribution once did.
     pub page_index: Option<usize>,
-    /// 0-based list nesting depth, from `sprmPIlvl`. Set only on a `ListItem`
-    /// (TECH_DEBT #12).
+    /// 0-based list nesting depth, from `sprmPIlvl`. Set only on a `ListItem`.
     pub list_level: Option<u8>,
     /// The block of a JSON document this paragraph was rebuilt from; `None`
     /// from a file, whose ids follow from the order (`context::position`).
     pub block: Option<usize>,
     /// Row/column/cell counts of the table this paragraph renders. Set only on
-    /// a `Table` paragraph, which holds a whole table (TECH_DEBT #12).
+    /// a `Table` paragraph, which holds a whole table.
     pub table: Option<TableShape>,
     /// The table's cells as read, each row its own length (the pipe table in
     /// `content` pads them). Set only on a `Table` paragraph; the structured
     /// JSON is built from it.
     pub table_rows: Option<Vec<Vec<String>>>,
+    /// Footnote and endnote marks `content` does not show, as
+    /// `(char offset, label)`; offsets in a table count over its cells' texts
+    /// in reading order. Markdown and the JSON write them.
+    pub marks: Vec<(usize, String)>,
     /// A slide's speaker notes (`.ppt`): `content` carries the `[Notes]` label
     /// `.pptx` chunks use, and no JSON block holds it (`annotations.slides`).
     pub notes: bool,
+    /// The text of a hidden shape (`.ppt`).
+    pub hidden: bool,
 }
 
 impl DocParagraph {
@@ -79,7 +85,9 @@ impl DocParagraph {
             block: None,
             table: None,
             table_rows: None,
+            marks: Vec::new(),
             notes: false,
+            hidden: false,
         }
     }
 }
@@ -115,7 +123,7 @@ fn looks_like_fallback_heading(content: &str) -> bool {
     // of "HIS document is a template…" — and title-case matched it. Harmless
     // while it only produced a stray heading chunk; once headings carry a
     // breadcrumb it made the next five chunks claim to live in a section
-    // called "T" (#12).
+    // called "T".
     if trimmed.chars().count() < 2 {
         return false;
     }
@@ -201,7 +209,7 @@ pub fn extract_paragraphs_indexed(
     // carries no page information at all — and reporting "page 1" for every
     // chunk of a 900-chunk document would claim pagination we do not have.
     // In that case `page_index` stays `None` and `page_number` stays null,
-    // which is what shipped and is the honest answer (TECH_DEBT #11).
+    // which is what shipped and is the honest answer.
     let declares_pages = units.iter().any(|u| u.text.starts_with('\x0C'));
     let mut page_index = 0usize;
 
@@ -225,7 +233,21 @@ pub fn extract_paragraphs_indexed(
         }
 
         if is_in_table(unit, prop) {
-            let (table, consumed) = collect_table(&units, props, idx);
+            let (mut table, consumed) = collect_table(&units, props, idx);
+            let mut marks = Vec::new();
+            if units[idx..idx + consumed]
+                .iter()
+                .any(|u| u.text.contains(notes::SENTINEL))
+            {
+                let mut before = 0;
+                for cell in table.rows.iter_mut().flatten() {
+                    let found = notes::positions(cell, false);
+                    let plain = notes::strip(cell).trim().to_string();
+                    marks.extend(found.into_iter().map(|(at, l)| (before + at, l)));
+                    before += plain.chars().count() + 1;
+                    *cell = plain;
+                }
+            }
             idx += consumed;
             if !table.is_empty() {
                 let shape = table.shape();
@@ -240,14 +262,19 @@ pub fn extract_paragraphs_indexed(
                         block: None,
                         table: Some(shape),
                         table_rows: Some(table.rows.clone()),
+                        marks,
                         notes: false,
+                        hidden: false,
                     },
                 ));
             }
             continue;
         }
 
-        if let Some(paragraph) = classify_paragraph(text, prop, stylesheet) {
+        if let Some(mut paragraph) = classify_paragraph(&notes::strip(text), prop, stylesheet) {
+            if text.contains(notes::SENTINEL) {
+                paragraph.marks = notes::positions(&text.replace(['\x07', '\x0C'], " "), true);
+            }
             out.push((
                 idx,
                 DocParagraph {
@@ -351,7 +378,9 @@ fn classify_paragraph(
         block: None,
         table: None,
         table_rows: None,
+        marks: Vec::new(),
         notes: false,
+        hidden: false,
     })
 }
 
@@ -414,7 +443,7 @@ mod tests {
 
     /// Heading level now comes from the paragraph's style, not from guessing at
     /// its capitalisation — which reported level 2 for every heading in every
-    /// `.doc` because the stylesheet never parsed (TECH_DEBT #12, #10).
+    /// `.doc` because the stylesheet never parsed.
     #[test]
     fn heading_level_comes_from_the_style() {
         let story = story_of("Chapter One\rSection Two\rbody text here.\r");

@@ -38,13 +38,13 @@ struct SemanticParagraph {
     is_heading: bool,
     heading_level: Option<u32>,
     is_image: bool,
-    /// `(rid, alt)` per image, in order — every one, not just the first (#13).
+    /// `(rid, alt)` per image, in order — every one, not just the first.
     images: Vec<(Option<String>, Option<String>)>,
     /// Word marked this paragraph as a list item (`<w:numPr>`).
     ///
     /// Kept because a run of list items is **one** semantic unit. Without it
     /// the short-paragraph rules below cap a chunk at three bullets and a
-    /// six-item outline comes back as three 30-character chunks (TECH_DEBT #3).
+    /// six-item outline comes back as three 30-character chunks.
     is_list: bool,
     prov: Prov,
 }
@@ -146,7 +146,7 @@ fn lower_blocks_to_paragraphs(raw: Vec<DocxBlock>) -> Vec<SemanticParagraph> {
                         (_, true) => format!("- {text}"),
                         (_, false) => text,
                     };
-                    // A paragraph holding text *and* an image keeps both (#83).
+                    // A paragraph holding text *and* an image keeps both.
                     let normalized = super::common::text_with_image_marker(
                         listed,
                         block.has_drawing,
@@ -382,7 +382,7 @@ fn group_semantic_chunks(paragraphs: Vec<SemanticParagraph>) -> Vec<SemanticChun
         // A run of list items is one semantic unit. This is checked before the
         // short-paragraph rules because those cap a chunk at three consecutive
         // short paragraphs — correct for prose, but it chops a bulleted list
-        // into arbitrary thirds (TECH_DEBT #3). `MAX_CHUNK_CHARS` still applies
+        // into arbitrary thirds. `MAX_CHUNK_CHARS` still applies
         // below, so a genuinely huge list is still split on size.
         if sp.is_list && prev_ends_in_list {
             merge = true;
@@ -557,7 +557,8 @@ pub(super) fn chunk(src: Source) -> Vec<crate::chunk::Chunk> {
 
 pub(super) fn chunk_with_images(bytes: &[u8]) -> Result<crate::chunk::ChunksWithImages, String> {
     let (mut archive, image_rids_map) = super::common::open_docx_archive_with_rids(bytes)?;
-    let src = Source::from_bytes(bytes, Needs::BlocksNumbered)?;
+    let mut src = Source::from_bytes(bytes, Needs::BlocksNumbered)?;
+    let pages = super::page_keys::number(&mut src.blocks, src.estimate.take());
     let hidden = super::common::hidden_ids(&src.blocks);
     let paragraphs = lower_blocks_to_paragraphs(src.blocks);
     let mut image_out = Vec::new();
@@ -572,5 +573,6 @@ pub(super) fn chunk_with_images(bytes: &[u8]) -> Result<crate::chunk::ChunksWith
         .map(|(ct, c, m)| crate::chunk::Chunk::new(c, ct, m))
         .collect();
     super::common::mark_hidden(&mut chunks, &hidden);
+    pages.put(&mut chunks);
     Ok((chunks, image_out))
 }
