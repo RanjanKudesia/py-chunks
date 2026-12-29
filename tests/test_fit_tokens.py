@@ -122,6 +122,19 @@ class TestMerging:
         )
         assert out[0]["metadata"]["page_number"] == 1
 
+    def test_first_metadata_names_the_last_page(self):
+        src = [
+            chunk("a", page_start=1, page_end=1),
+            chunk("b", page_start=2, page_end=3),
+            chunk("c", page_start=3, page_end=3),
+        ]
+        out = fit_tokens(src, words, 100, min_tokens=50)
+        assert out[0]["metadata"] == {"page_start": 1, "page_end": 3}
+        # Word names `page_end` only on a chunk that leaves its first page.
+        src = [chunk("a", page_number=1), chunk("b", page_number=1, page_end=2)]
+        out = fit_tokens(src, words, 100, min_tokens=50)
+        assert out[0]["metadata"] == {"page_number": 1, "page_end": 2}
+
 
 class TestDoesNotMutateInput:
     def test_input_chunks_are_untouched(self):

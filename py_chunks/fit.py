@@ -117,13 +117,17 @@ def _merge_meta(a: dict, b: dict, how: str) -> dict:
     both rather than silently claiming one, which would be a fabricated value.
 
     ``blocks`` says which ``get_json`` blocks the text came from, so a merged
-    chunk names both sides' either way, ascending and without repeats.
+    chunk names both sides' either way, ascending and without repeats. Likewise
+    ``page_end`` always names the last page the text reaches.
     """
     merged = dict(a)
     sides = [m["blocks"] for m in (a, b) if isinstance(m.get("blocks"), list)]
     if sides:
         merged["blocks"] = sorted({i for ids in sides for i in ids if type(i) is int})  # pylint: disable=unidiomatic-typecheck
     if how == "first":
+        ends = [m.get("page_end") or m.get("page_number") for m in (a, b)]
+        if all(isinstance(e, int) for e in ends) and ends[1] > ends[0]:
+            merged["page_end"] = ends[1]
         return merged
     for k, v in b.items():
         if k == "blocks":
