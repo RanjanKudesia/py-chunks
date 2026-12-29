@@ -1,6 +1,7 @@
 //! Auxiliary-part helpers for DOCX: footnote/endnote XML extraction and
 //! bounded zip-entry reads.
 
+use crate::formats::omml;
 use quick_xml::escape::unescape;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -46,38 +47,72 @@ pub(super) fn extract_text_from_xml(xml: &str) -> Result<String, String> {
     let xml = &*without_removed(xml);
     let mut out = String::new();
     let mut cursor = 0usize;
+    // Where the last text ended: what separates it from the next one follows.
+    let mut written = 0usize;
 
-    while let Some(start) = find_next_wt_tag_start(xml, cursor) {
+    // Each search runs on only once the cursor has passed what it found.
+    let mut wt = find_next_wt_tag_start(xml, 0);
+    let mut math = find_next_equation(xml, 0);
+
+    loop {
+        if wt.is_some_and(|i| i < cursor) {
+            wt = find_next_wt_tag_start(xml, cursor);
+        }
+        if math.is_some_and(|i| i < cursor) {
+            math = find_next_equation(xml, cursor);
+        }
+        // An equation is read whole, its `w:t` runs included.
+        let is_math = math.is_some_and(|m| wt.is_none_or(|w| m < w));
+        let Some(start) = (if is_math { math } else { wt }) else {
+            break;
+        };
         let open_end = xml[start..]
             .find('>')
             .map(|i| start + i + 1)
             .ok_or_else(|| "Malformed text tag in DOCX XML".to_string())?;
 
-        if open_end >= 2 && xml[open_end - 2..open_end].starts_with("/>") {
+        if xml.as_bytes()[..open_end].ends_with(b"/>") {
             cursor = open_end;
             continue;
         }
 
-        let close = xml[open_end..]
-            .find("</w:t>")
-            .map(|i| open_end + i)
-            .ok_or_else(|| {
-                let start_snippet = start.saturating_sub(30);
-                let end_snippet = (open_end + 60).min(xml.len());
-                let snippet = &xml[start_snippet..end_snippet];
-                format!("Unclosed text tag in DOCX XML near: {}", snippet)
-            })?;
+        let (decoded, end) = if is_math {
+            let mut reader = quick_xml::Reader::from_str(&xml[open_end..]);
+            // The equation's own end tag has no start in this slice.
+            reader.config_mut().check_end_names = false;
+            reader.config_mut().allow_unmatched_ends = true;
+            let text = omml::linear(&mut reader)?;
+            (text, open_end + reader.buffer_position() as usize)
+        } else {
+            let close = xml[open_end..]
+                .find("</w:t>")
+                .map(|i| open_end + i)
+                .ok_or_else(|| {
+                    let mut from = start.saturating_sub(30);
+                    let mut to = (open_end + 60).min(xml.len());
+                    while !xml.is_char_boundary(from) {
+                        from -= 1;
+                    }
+                    while !xml.is_char_boundary(to) {
+                        to += 1;
+                    }
+                    format!("Unclosed text tag in DOCX XML near: {}", &xml[from..to])
+                })?;
+            let text = unescape(&xml[open_end..close])
+                .map_err(|e| format!("Failed to decode XML entities: {e}"))?;
+            (text.into_owned(), close + "</w:t>".len())
+        };
 
-        let raw = &xml[open_end..close];
-        let decoded = unescape(raw)
-            .map_err(|e| format!("Failed to decode XML entities: {e}"))?
-            .into_owned();
+        if decoded.is_empty() {
+            cursor = end;
+            continue;
+        }
 
         // Runs of one paragraph join verbatim — a space was inserted between
         // every `<w:t>`, splitting words that change formatting mid-word
         // (`Бет ўў ў` in poi_WordWithAttachments' header). Paragraphs are
         // separated by one space.
-        let between = &xml[cursor..start];
+        let between = &xml[written..start];
         if between.contains("<w:noBreakHyphen") {
             out.push('\u{2011}');
         }
@@ -90,10 +125,19 @@ pub(super) fn extract_text_from_xml(xml: &str) -> Result<String, String> {
         }
         out.push_str(&decoded);
 
-        cursor = close + "</w:t>".len();
+        (cursor, written) = (end, end);
     }
 
     Ok(super::runs::plain(&out))
+}
+
+/// The next `<m:oMath>` start tag (`<m:oMathPara>` only wraps them).
+fn find_next_equation(xml: &str, from: usize) -> Option<usize> {
+    let mut found = xml[from..].match_indices("<m:oMath").map(|(i, _)| from + i);
+    found.find(|i| {
+        let next = xml.as_bytes().get(i + "<m:oMath".len());
+        matches!(next, Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n'))
+    })
 }
 
 pub(super) fn find_next_wt_tag_start(xml: &str, from: usize) -> Option<usize> {
@@ -236,5 +280,24 @@ mod tests {
     fn deleted_and_moved_away_text_is_not_extracted() {
         let xml = r#"<w:p><w:r><w:t>a</w:t></w:r><w:del w:id="1"><w:r><w:tab/><w:delText>x</w:delText></w:r></w:del><w:moveFrom w:id="2"><w:r><w:t>gone</w:t></w:r></w:moveFrom><w:r><w:t>b</w:t></w:r><w:moveFromRangeEnd w:id="2"/></w:p>"#;
         assert_eq!(super::extract_text_from_xml(xml).unwrap(), "ab");
+    }
+
+    #[test]
+    fn equations_read_as_in_the_body() {
+        let xml = r#"<w:p><w:r><w:t xml:space="preserve">Area </w:t></w:r><m:oMathPara><m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></m:oMathPara></w:p><w:p><m:oMath/><m:oMath><m:r><w:t>x</w:t></m:r></m:oMath><w:r><w:t>.</w:t></w:r></w:p>"#;
+        assert_eq!(super::extract_text_from_xml(xml).unwrap(), "Area a/2 x.");
+    }
+
+    #[test]
+    fn many_text_elements_and_equations_read_in_linear_time() {
+        let equation = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
+        for unit in ["<m:oMath/>", equation, "<w:t/>"] {
+            let xml = unit.repeat(5_000_000 / unit.len());
+            let started = std::time::Instant::now();
+            let text = super::extract_text_from_xml(&xml).unwrap();
+            assert_eq!(text.is_empty(), unit != equation);
+            let took = started.elapsed();
+            assert!(took.as_secs() < 5, "{unit}: {took:?}");
+        }
     }
 }

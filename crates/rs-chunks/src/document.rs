@@ -307,6 +307,10 @@ pub struct Cell {
     /// Word only: some of `text` is formatted as hidden.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// Spreadsheets only: the plain number, where the sheet's format makes
+    /// `text` show it otherwise (`25%` for `0.25`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -478,6 +482,11 @@ pub struct Comment {
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub resolved: bool,
+    /// Spreadsheets: the sheet, and the cell ("B7").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell: Option<String>,
 }
 
 /// A tracked change. The document is the accepted view: inserted and moved-in
@@ -588,6 +597,10 @@ pub struct Sheet {
     /// Hidden columns by letter: `"B"`, `"D:F"`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_columns: Vec<String>,
+    /// Merged ranges ("A2:A5"). The grid holds a merge's value in its first
+    /// cell only, as the file does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged_cells: Vec<String>,
 }
 
 /// A slide's own facts: what belongs to the slide rather than to a block.

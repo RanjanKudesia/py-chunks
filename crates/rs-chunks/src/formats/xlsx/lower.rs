@@ -14,12 +14,16 @@
 //! Ranges are the caller's words, not a size to believe: past [`CellBudget`]
 //! a grid is cut to the rows the document holds.
 
+use std::collections::HashMap;
+
 use calamine::{CellErrorType, Data, Range};
 
-use crate::document::{Block, Document};
+use crate::document::{Block, Comment, Document};
 
 use super::book::{Book, BookSheet};
-use super::common::{parse_range_ref, OdsNamedRange, MAX_SHEET_COLS, MAX_SHEET_ROWS};
+use super::common::{
+    cell_to_string, parse_range_ref, OdsNamedRange, MAX_SHEET_COLS, MAX_SHEET_ROWS,
+};
 use super::grid::grid_budget;
 use super::hidden::Hidden;
 use super::table_region::TableInfo;
@@ -43,6 +47,7 @@ impl CellBudget {
 
 pub(super) fn book(doc: &Document) -> Result<Book, String> {
     let ext = doc.format.clone();
+    let mut comments = comments_by_sheet(doc);
     let mut sheets: Vec<BookSheet> = doc
         .annotations
         .sheets
@@ -52,7 +57,13 @@ pub(super) fn book(doc: &Document) -> Result<Book, String> {
             index,
             name: s.name.clone(),
             table_id: 0,
-            hidden: Hidden::from_names(s.hidden.clone(), &s.hidden_rows, &s.hidden_columns),
+            hidden: Hidden {
+                merged: super::merged::from_names(&s.merged_cells),
+                comments: std::mem::take(&mut comments[index]),
+                ..Hidden::from_names(s.hidden.clone(), &s.hidden_rows, &s.hidden_columns)
+            },
+            repeated: Vec::new(),
+            numbers: Default::default(),
             range: s.error.clone().map_or_else(|| Ok(Range::empty()), Err),
             tables: Ok(s
                 .tables
@@ -98,6 +109,7 @@ pub(super) fn book(doc: &Document) -> Result<Book, String> {
             }),
         })
         .collect();
+    let mut budget_of_copies = super::grid::GridBudget::default();
     let mut grids: Vec<Vec<Grid>> = sheets.iter().map(|_| Vec::new()).collect();
     let listed: usize = doc
         .blocks
@@ -146,7 +158,12 @@ pub(super) fn book(doc: &Document) -> Result<Book, String> {
         let mut range = Range::new((r0 as u32, c0 as u32), (end.0 as u32, end.1 as u32));
         for (r, row) in rows.iter().enumerate().take(end.0 - r0 + 1) {
             for (c, cell) in row.cells.iter().enumerate().take(end.1 - c0 + 1) {
-                let v = value(&cell.text, cell.kind.as_deref());
+                // A number kept apart from its text is shown, not read.
+                let kind = match cell.value {
+                    Some(_) => Some("duration"),
+                    None => cell.kind.as_deref(),
+                };
+                let v = value(&cell.text, kind);
                 if !matches!(v, Data::Empty) {
                     range.set_value(((r0 + r) as u32, (c0 + c) as u32), v);
                 }
@@ -160,12 +177,14 @@ pub(super) fn book(doc: &Document) -> Result<Book, String> {
                     index: sheets.len(),
                     name,
                     table_id: 0,
+                    numbers: Default::default(),
                     range: Ok(Range::empty()),
                     tables: Ok(Vec::new()),
                     ods_ranges: Ok(Vec::new()),
                     table_names: Ok(Vec::new()),
                     print_areas: None,
                     hidden: Hidden::default(),
+                    repeated: Vec::new(),
                 });
                 grids.push(Vec::new());
                 sheets.len() - 1
@@ -181,8 +200,36 @@ pub(super) fn book(doc: &Document) -> Result<Book, String> {
         .into_iter()
         .zip(grids)
         .flat_map(|(sheet, grids)| tables_of(sheet, grids, &mut fact_cells))
+        .map(|mut sheet| {
+            sheet.repeat_merged(&mut budget_of_copies);
+            sheet
+        })
         .collect();
     Ok(Book { ext, sheets })
+}
+
+/// The comments of each sheet record: those that name its sheet, or no sheet
+/// but a block on it. The first record of a name takes them.
+fn comments_by_sheet(doc: &Document) -> Vec<Vec<Comment>> {
+    let mut record = HashMap::new();
+    for (i, s) in doc.annotations.sheets.iter().enumerate() {
+        record.entry(s.name.as_str()).or_insert(i);
+    }
+    let mut sheet_of = HashMap::new();
+    for b in &doc.blocks {
+        if let Some(sheet) = &b.common().location.sheet {
+            sheet_of.entry(b.common().id).or_insert(sheet.as_str());
+        }
+    }
+    let mut out = vec![Vec::new(); doc.annotations.sheets.len()];
+    for c in &doc.annotations.comments {
+        let on_block = || sheet_of.get(c.blocks.first()?).copied();
+        let sheet = c.sheet.as_deref().or_else(on_block);
+        if let Some(&i) = sheet.and_then(|name| record.get(name)) {
+            out[i].push(c.clone());
+        }
+    }
+    out
 }
 
 /// One `table` block, placed.
@@ -199,16 +246,29 @@ type Rect = (usize, usize, usize, usize);
 /// A sheet as one [`BookSheet`] per table block (itself if it has none). A
 /// named table, named range or print area goes with the block whose range
 /// holds its first cell, and grows with that block if it reached its edge.
-fn tables_of(sheet: BookSheet, grids: Vec<Grid>, cells: &mut CellBudget) -> Vec<BookSheet> {
+fn tables_of(mut sheet: BookSheet, grids: Vec<Grid>, cells: &mut CellBudget) -> Vec<BookSheet> {
     if grids.is_empty() {
         return vec![sheet];
     }
     let declared: Vec<Option<Rect>> = grids.iter().map(|g| g.declared).collect();
+    // The merges and comments are shared out, not copied to every block.
+    let merged = std::mem::take(&mut sheet.hidden.merged);
+    let mut block_at = HashMap::new();
+    for (i, g) in grids.iter().enumerate() {
+        block_at.entry(g.id).or_insert(i);
+    }
+    // A comment follows the block it names, or the sheet's first.
+    let mut comments = vec![Vec::new(); grids.len()];
+    for c in std::mem::take(&mut sheet.hidden.comments) {
+        let at = c.blocks.first().and_then(|id| block_at.get(id));
+        comments[at.copied().unwrap_or(0)].push(c);
+    }
     let only = grids.len() == 1;
     grids
         .into_iter()
+        .zip(comments)
         .enumerate()
-        .map(|(i, g)| {
+        .map(|(i, (g, comments))| {
             let fit = |(r0, c0, r1, c1): Rect| {
                 let owner = declared.iter().position(|d| {
                     d.is_some_and(|d| (d.0..=d.2).contains(&r0) && (d.1..=d.3).contains(&c0))
@@ -232,6 +292,14 @@ fn tables_of(sheet: BookSheet, grids: Vec<Grid>, cells: &mut CellBudget) -> Vec<
                 }
             };
             let mut part = sheet.clone();
+            part.hidden.comments = comments;
+            if let (Some(a), Some(b)) = (g.range.start(), g.range.end()) {
+                let inside = |m: &&Rect| {
+                    (a.0 as usize..=b.0 as usize).contains(&m.0)
+                        && (a.1 as usize..=b.1 as usize).contains(&m.1)
+                };
+                part.hidden.merged = merged.iter().filter(inside).copied().collect();
+            }
             part.table_id = g.id;
             part.range = Ok(g.range);
             if let Ok(tables) = &mut part.tables {
@@ -273,10 +341,17 @@ fn value(text: &str, kind: Option<&str>) -> Data {
     match kind {
         None if text.is_empty() => Data::Empty,
         None | Some("string") => Data::String(text.into()),
-        Some("number") => text
-            .parse::<i64>()
-            .map(Data::Int)
-            .unwrap_or_else(|_| Data::Float(text.parse().unwrap_or(f64::NAN))),
+        Some("number") => {
+            let n = text
+                .parse::<i64>()
+                .map(Data::Int)
+                .or_else(|_| text.parse().map(Data::Float));
+            // A text that no number writes (`00501`, `25%`) stays as typed.
+            match n {
+                Ok(n) if cell_to_string(&n) == text => n,
+                _ => Data::DurationIso(text.into()),
+            }
+        }
         Some("boolean") => Data::Bool(text == "true"),
         Some("duration") => Data::DurationIso(text.into()),
         Some("error") => match text {
