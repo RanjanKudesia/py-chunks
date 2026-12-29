@@ -85,7 +85,9 @@ def test_headings_and_accents():
 def test_footnotes_retained():
     f = find("odftoolkit_footnote.odt")
     md = get_markdown(str(f))
-    assert "## Notes" in md
+    assert "before footnote[^1]" in md
+    assert "[^1]: A footnote?" in md
+    assert "[^e1]: An endnote?" in md
 
 
 def test_hyperlink_rendered():
