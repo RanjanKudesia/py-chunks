@@ -94,12 +94,27 @@ KNOWN = {("txt/edge_whitespace_only.txt", "markdown")} | {
 }
 
 
+# Larger files are left to the Rust test of the same invariant: a chunk list per
+# mode for each path takes several GB from a file of 10 MB. No file up to this
+# size took more than about 2 GB.
+MAX_BYTES = 8_000_000
+
+
 def _readable():
     for p in WORD:
+        if p.stat().st_size > MAX_BYTES:
+            continue
         try:
             yield p, py_chunks.get_json(p)
         except (RuntimeError, ValueError):
             continue
+
+
+def _compare(p, doc):
+    """(check, equal) per surface, holding one pair of results at a time."""
+    yield "markdown", py_chunks.get_markdown(p) == py_chunks.render_markdown(doc)
+    for m in _modes(p):
+        yield m, _outcome(py_chunks.get_chunks, p, mode=m) == _outcome(py_chunks.chunk_document, doc, mode=m)
 
 
 @needs_corpus
@@ -114,13 +129,11 @@ def test_chunks_and_markdown_from_json_equal_the_file():
     checked, failures = 0, []
     for p, doc in _readable():
         name = f"{p.parent.name}/{p.name}"
-        checks = {"markdown": (py_chunks.get_markdown(p), py_chunks.render_markdown(doc))}
-        for m in _modes(p):
-            checks[m] = (_outcome(py_chunks.get_chunks, p, mode=m), _outcome(py_chunks.chunk_document, doc, mode=m))
-        for check, (a, b) in checks.items():
+        for check, equal in _compare(p, doc):
             checked += 1
-            if (a == b) == ((name, check) in KNOWN):
-                failures.append(f"{name} {check}: equal={a == b}, listed={(name, check) in KNOWN}")
+            if equal == ((name, check) in KNOWN):
+                failures.append(f"{name} {check}: equal={equal}, listed={(name, check) in KNOWN}")
+        del doc  # before the next one is read
     assert checked >= 860 + 64 * 8
     assert not failures, failures
 
