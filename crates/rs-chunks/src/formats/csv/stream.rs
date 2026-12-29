@@ -3,7 +3,8 @@
 //! receiver as a native `Iterator`. Ported from the Python engine's streaming
 //! path minus the `#[pyclass]` boundary.
 
-use super::chunker::read_header_with_lookahead;
+use super::chunker::{prefix_title, read_header_with_lookahead};
+use super::tsv_quotes::TsvQuotes;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
@@ -11,13 +12,16 @@ use std::sync::mpsc;
 use std::thread;
 
 use csv::ReaderBuilder;
+use encoding_rs::WINDOWS_1252;
 use serde_json::json;
 
 use super::common::{
-    detect_delimiter, serialize_row_kv, serialize_row_values, CT_ROW_GROUP, CT_ROW_WINDOW,
+    decode_to_utf8, serialize_row_kv, serialize_row_values, sniff_delimiter, CsvEncoding,
+    CT_ROW_GROUP, CT_ROW_WINDOW,
 };
 use crate::chunk::Chunk;
 use crate::error::{ChunkError, Result};
+use crate::text_encoding::{decode_ebcdic, sniffs_utf16, SNIFF_BYTES};
 
 struct RawCsvChunk {
     content: String,
@@ -68,116 +72,126 @@ impl Iterator for CsvStreamIterator {
     }
 }
 
-enum CsvEncoding {
-    Utf8,
-    Utf8Bom,
-    Latin1,
-    Windows1252,
-}
-
+/// Decodes a file to UTF-8 as it is read.
 struct DecodingReader<R: Read> {
     inner: R,
     encoding: CsvEncoding,
+    at_start: bool,
     utf8_carry: Vec<u8>,
     pending: Vec<u8>,
     pending_pos: usize,
 }
 
 impl<R: Read> DecodingReader<R> {
-    fn new(inner: R, encoding: &str) -> std::result::Result<Self, String> {
-        let encoding = match encoding.to_ascii_lowercase().as_str() {
-            "utf-8" => CsvEncoding::Utf8,
-            "utf-8-bom" => CsvEncoding::Utf8Bom,
-            "latin-1" => CsvEncoding::Latin1,
-            "windows-1252" => CsvEncoding::Windows1252,
-            other => return Err(format!("Unsupported encoding: {other}")),
-        };
-        Ok(Self {
+    /// `encoding` is any but `Auto`, which [`open_decoded`] settles first.
+    fn new(inner: R, encoding: CsvEncoding) -> Self {
+        Self {
             inner,
             encoding,
+            at_start: true,
             utf8_carry: Vec::new(),
             pending: Vec::new(),
             pending_pos: 0,
-        })
+        }
     }
 
-    fn decode_chunk(&self, bytes: &[u8]) -> std::result::Result<String, String> {
-        match self.encoding {
-            CsvEncoding::Utf8 => String::from_utf8(bytes.to_vec())
-                .map_err(|e| format!("Failed to decode CSV bytes as utf-8: {e}")),
-            CsvEncoding::Utf8Bom => {
-                let slice = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-                    &bytes[3..]
-                } else {
-                    bytes
-                };
-                String::from_utf8(slice.to_vec())
-                    .map_err(|e| format!("Failed to decode CSV bytes as utf-8-bom: {e}"))
-            }
-            CsvEncoding::Latin1 => Ok(bytes.iter().map(|&b| char::from(b)).collect()),
-            CsvEncoding::Windows1252 => Ok(bytes.iter().map(|&b| windows_1252_char(b)).collect()),
-        }
+    fn invalid(&self, err: impl std::fmt::Display) -> io::Error {
+        let name = match self.encoding {
+            CsvEncoding::Utf8Bom => "utf-8-bom",
+            _ => "utf-8",
+        };
+        let message = format!("Failed to decode CSV bytes as {name}: {err}");
+        io::Error::new(io::ErrorKind::InvalidData, message)
     }
 
     fn fill_pending(&mut self) -> io::Result<bool> {
-        if self.pending_pos < self.pending.len() {
-            return Ok(true);
-        }
+        // A read may hold only part of a character, and decodes to nothing yet.
+        while self.pending_pos >= self.pending.len() {
+            self.pending.clear();
+            self.pending_pos = 0;
 
-        self.pending.clear();
-        self.pending_pos = 0;
-
-        let mut raw_buf = [0u8; 8192];
-        let read = self.inner.read(&mut raw_buf)?;
-        if read == 0 {
-            match self.encoding {
-                CsvEncoding::Utf8 | CsvEncoding::Utf8Bom => {
-                    if self.utf8_carry.is_empty() {
-                        return Ok(false);
-                    }
-                    let decoded = String::from_utf8(std::mem::take(&mut self.utf8_carry))
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                    self.pending = decoded.into_bytes();
-                    return Ok(true);
+            let mut raw_buf = [0u8; 8192];
+            let read = self.inner.read(&mut raw_buf)?;
+            if read == 0 {
+                if self.utf8_carry.is_empty() {
+                    return Ok(false);
                 }
-                _ => return Ok(false),
+                return Err(self.invalid("incomplete character at the end of the file"));
             }
-        }
 
-        let raw = &raw_buf[..read];
-        let decoded = match self.encoding {
-            CsvEncoding::Utf8 => {
-                self.utf8_carry.extend_from_slice(raw);
-                match String::from_utf8(self.utf8_carry.clone()) {
-                    Ok(text) => {
-                        self.utf8_carry.clear();
-                        text.into_bytes()
-                    }
-                    Err(err) => {
-                        let valid_up_to = err.utf8_error().valid_up_to();
-                        if err.utf8_error().error_len().is_none() {
-                            let valid = self.utf8_carry[..valid_up_to].to_vec();
-                            self.utf8_carry = self.utf8_carry[valid_up_to..].to_vec();
-                            valid
-                        } else {
-                            return Err(io::Error::new(io::ErrorKind::InvalidData, err));
+            let raw = &raw_buf[..read];
+            self.pending = match self.encoding {
+                // The Encoding Standard reads the label latin-1 as windows-1252.
+                CsvEncoding::Latin1 | CsvEncoding::Windows1252 => WINDOWS_1252
+                    .decode_without_bom_handling(raw)
+                    .0
+                    .into_owned()
+                    .into_bytes(),
+                CsvEncoding::Cp037 => decode_ebcdic(raw, false).into_bytes(),
+                CsvEncoding::Cp500 => decode_ebcdic(raw, true).into_bytes(),
+                CsvEncoding::Utf8 | CsvEncoding::Utf8Bom | CsvEncoding::Auto => {
+                    self.utf8_carry.extend_from_slice(raw);
+                    let valid = match std::str::from_utf8(&self.utf8_carry) {
+                        Ok(text) => text.len(),
+                        Err(err) if err.error_len().is_none() => err.valid_up_to(),
+                        Err(err) => return Err(self.invalid(err)),
+                    };
+                    let rest = self.utf8_carry.split_off(valid);
+                    let mut text = std::mem::replace(&mut self.utf8_carry, rest);
+                    if self.at_start && !text.is_empty() {
+                        self.at_start = false;
+                        if self.encoding == CsvEncoding::Utf8Bom
+                            && text.starts_with(b"\xEF\xBB\xBF")
+                        {
+                            text.drain(..3);
                         }
                     }
+                    text
                 }
-            }
-            CsvEncoding::Utf8Bom => self
-                .decode_chunk(raw)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?
-                .into_bytes(),
-            CsvEncoding::Latin1 | CsvEncoding::Windows1252 => self
-                .decode_chunk(raw)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?
-                .into_bytes(),
-        };
-
-        self.pending = decoded;
+            };
+        }
         Ok(true)
     }
+}
+
+/// The file as UTF-8, in the encoding the caller named. A file whose encoding
+/// only all of it can settle is read whole and decoded as the batch path
+/// decodes it: under `auto` one that is not plain UTF-8, and under any
+/// single-byte or UTF-8 name one with a byte-order mark, which overrides the
+/// name (a UTF-8 mark on a UTF-8 name is just skipped).
+fn open_decoded(
+    file_path: &str,
+    encoding: &str,
+) -> std::result::Result<Box<dyn Read + Send>, String> {
+    use CsvEncoding::{Auto, Cp037, Cp500, Utf8, Utf8Bom};
+    let open = || File::open(file_path).map_err(|e| format!("Failed to open file: {e}"));
+    let mut resolved = CsvEncoding::parse(encoding)?;
+    // As far as the UTF-16 sniff looks.
+    let mut start = Vec::new();
+    open()?
+        .take(SNIFF_BYTES as u64)
+        .read_to_end(&mut start)
+        .map_err(|e| format!("Failed to open file: {e}"))?;
+    let utf8_bom = start.starts_with(b"\xEF\xBB\xBF");
+    let utf16_bom = start.starts_with(b"\xFF\xFE") || start.starts_with(b"\xFE\xFF");
+    let whole = match resolved {
+        Cp037 | Cp500 => false,
+        Utf8 | Utf8Bom => utf16_bom,
+        Auto => {
+            let mut check = DecodingReader::new(open()?, Utf8);
+            sniffs_utf16(&start) || io::copy(&mut check, &mut io::sink()).is_err()
+        }
+        _ => utf8_bom || utf16_bom,
+    };
+    if whole {
+        let bytes = std::fs::read(file_path).map_err(|e| format!("Failed to open file: {e}"))?;
+        let text = decode_to_utf8(&bytes, encoding)?;
+        return Ok(Box::new(io::Cursor::new(text.into_bytes())));
+    }
+    if resolved == Auto || (resolved == Utf8 && utf8_bom) {
+        resolved = Utf8Bom;
+    }
+    Ok(Box::new(DecodingReader::new(open()?, resolved)))
 }
 
 impl<R: Read> Read for DecodingReader<R> {
@@ -196,6 +210,11 @@ impl<R: Read> Read for DecodingReader<R> {
     }
 }
 
+fn titled(mut chunk: RawCsvChunk, title: &mut String) -> RawCsvChunk {
+    prefix_title(title, &mut chunk.content);
+    chunk
+}
+
 fn normalize_headers(mut headers: Vec<String>, width: usize) -> Vec<String> {
     if headers.len() < width {
         headers.extend((headers.len()..width).map(|idx| format!("Column {}", idx + 1)));
@@ -207,84 +226,10 @@ fn is_empty_row(row: &[String]) -> bool {
     row.iter().all(|value| value.trim().is_empty())
 }
 
-fn decode_line_bytes(bytes: &[u8], encoding: &str) -> std::result::Result<String, String> {
-    match encoding.to_ascii_lowercase().as_str() {
-        "utf-8" => String::from_utf8(bytes.to_vec())
-            .map_err(|e| format!("Failed to decode CSV bytes as utf-8: {e}")),
-        "utf-8-bom" => {
-            let slice = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-                &bytes[3..]
-            } else {
-                bytes
-            };
-            String::from_utf8(slice.to_vec())
-                .map_err(|e| format!("Failed to decode CSV bytes as utf-8-bom: {e}"))
-        }
-        "latin-1" => Ok(bytes.iter().map(|&b| char::from(b)).collect()),
-        "windows-1252" => Ok(bytes.iter().map(|&b| windows_1252_char(b)).collect()),
-        other => Err(format!("Unsupported encoding: {other}")),
-    }
-}
-
-fn windows_1252_char(byte: u8) -> char {
-    match byte {
-        0x80 => '\u{20AC}',
-        0x81 => '\u{0081}',
-        0x82 => '\u{201A}',
-        0x83 => '\u{0192}',
-        0x84 => '\u{201E}',
-        0x85 => '\u{2026}',
-        0x86 => '\u{2020}',
-        0x87 => '\u{2021}',
-        0x88 => '\u{02C6}',
-        0x89 => '\u{2030}',
-        0x8A => '\u{0160}',
-        0x8B => '\u{2039}',
-        0x8C => '\u{0152}',
-        0x8D => '\u{008D}',
-        0x8E => '\u{017D}',
-        0x8F => '\u{008F}',
-        0x90 => '\u{0090}',
-        0x91 => '\u{2018}',
-        0x92 => '\u{2019}',
-        0x93 => '\u{201C}',
-        0x94 => '\u{201D}',
-        0x95 => '\u{2022}',
-        0x96 => '\u{2013}',
-        0x97 => '\u{2014}',
-        0x98 => '\u{02DC}',
-        0x99 => '\u{2122}',
-        0x9A => '\u{0161}',
-        0x9B => '\u{203A}',
-        0x9C => '\u{0153}',
-        0x9D => '\u{009D}',
-        0x9E => '\u{017E}',
-        0x9F => '\u{0178}',
-        _ => char::from(byte),
-    }
-}
-
 fn detect_delimiter_from_file(file_path: &str, encoding: &str) -> std::result::Result<u8, String> {
-    let file = File::open(file_path).map_err(|e| format!("Failed to open file: {e}"))?;
-    let mut reader = BufReader::new(file);
-    let mut buf = Vec::new();
-
-    loop {
-        buf.clear();
-        let read = reader
-            .read_until(b'\n', &mut buf)
-            .map_err(|e| format!("Failed to read CSV line: {e}"))?;
-        if read == 0 {
-            // Nothing to sniff. Mirrors the batch path: a delimiter-detection
-            // failure is not an emptiness error, and the empty row set below
-            // produces `[]` (TECH_DEBT T6).
-            return Ok(b',');
-        }
-        let line = decode_line_bytes(&buf, encoding)?;
-        if !line.trim().is_empty() && !line.trim_start().starts_with('#') {
-            return Ok(detect_delimiter(&line));
-        }
-    }
+    let lines = BufReader::new(open_decoded(file_path, encoding)?).lines();
+    let sniffed = sniff_delimiter(lines).map_err(|e| format!("Failed to read CSV line: {e}"))?;
+    Ok(sniffed.unwrap_or(b','))
 }
 
 fn open_csv_reader(
@@ -296,9 +241,10 @@ fn open_csv_reader(
         Some(byte) => byte,
         None => detect_delimiter_from_file(file_path, encoding)?,
     };
-    let file = File::open(file_path).map_err(|e| format!("Failed to open file: {e}"))?;
-    let reader = DecodingReader::new(file, encoding)?;
-    let boxed: Box<dyn Read + Send> = Box::new(reader);
+    let mut boxed = open_decoded(file_path, encoding)?;
+    if delimiter == b'\t' {
+        boxed = Box::new(TsvQuotes::new(boxed));
+    }
     let reader = ReaderBuilder::new()
         .delimiter(delimiter)
         .flexible(true)
@@ -375,7 +321,7 @@ fn build_row_streaming(
 
     let (mut reader, used_delimiter) = open_csv_reader(file_path, delimiter, encoding)?;
     let mut records = reader.records();
-    let Some((mut headers, has_header, prelude)) =
+    let Some((mut headers, has_header, prelude, mut title)) =
         read_header_with_lookahead(&mut records, skip_empty_rows)?
     else {
         // Empty input is not a failure (TECH_DEBT T6). Send nothing and return
@@ -414,7 +360,9 @@ fn build_row_streaming(
                 chunk_index,
                 row_start,
             );
-            sender.send(Ok(chunk)).map_err(|err| err.to_string())?;
+            sender
+                .send(Ok(titled(chunk, &mut title)))
+                .map_err(|err| err.to_string())?;
             row_start += buffer.len();
             buffer.clear();
             chunk_index += 1;
@@ -432,7 +380,9 @@ fn build_row_streaming(
             chunk_index,
             row_start,
         );
-        sender.send(Ok(chunk)).map_err(|err| err.to_string())?;
+        sender
+            .send(Ok(titled(chunk, &mut title)))
+            .map_err(|err| err.to_string())?;
     }
 
     Ok(())
@@ -460,7 +410,7 @@ fn build_sliding_window_streaming(
 
     let (mut reader, used_delimiter) = open_csv_reader(file_path, delimiter, encoding)?;
     let mut records = reader.records();
-    let Some((mut headers, has_header, prelude)) =
+    let Some((mut headers, has_header, prelude, mut title)) =
         read_header_with_lookahead(&mut records, skip_empty_rows)?
     else {
         // Empty input is not a failure (TECH_DEBT T6). Send nothing and return
@@ -504,6 +454,8 @@ fn build_sliding_window_streaming(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
+            let mut content = content;
+            prefix_title(&mut title, &mut content);
 
             sender
                 .send(Ok(RawCsvChunk {
@@ -551,6 +503,8 @@ fn build_sliding_window_streaming(
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let mut content = content;
+        prefix_title(&mut title, &mut content);
 
         sender
             .send(Ok(RawCsvChunk {

@@ -17,6 +17,15 @@ use crate::document::{
 use super::tables::DocTable;
 use super::text_extractor::{DocParagraph, ParagraphType};
 
+/// `doc` with the file's OLE properties; `custom.source` outranks a
+/// user-defined property of the same name.
+pub(crate) fn with_properties(mut doc: Document, data: &[u8]) -> Document {
+    let mut metadata = crate::formats::ole_props::read(data);
+    metadata.custom.append(&mut doc.metadata.custom);
+    doc.metadata = metadata;
+    doc
+}
+
 pub(crate) fn document(
     paragraphs: &[DocParagraph],
     source: &str,
@@ -96,6 +105,7 @@ pub(crate) fn document(
                         .iter()
                         .enumerate()
                         .map(|(i, r)| Row {
+                            before: 0,
                             cells: r.iter().map(|t| cell(t)).collect(),
                             header: i == 0 && rows.len() > 1,
                         })
@@ -187,6 +197,7 @@ fn rows_of(markdown: &str) -> Vec<Row> {
             }
             cells.push(cell);
             Row {
+                before: 0,
                 cells: cells
                     .into_iter()
                     .map(|t| Cell {

@@ -40,6 +40,19 @@ impl Runs {
         self.text.push(c);
     }
 
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Put `c` at byte `at` (a char boundary), in the run that ends or holds
+    /// that position.
+    pub fn insert(&mut self, at: usize, c: char) {
+        self.text.insert(at, c);
+        for m in self.marks.iter_mut().filter(|m| m.0 >= at && m.0 > 0) {
+            m.0 += c.len_utf8();
+        }
+    }
+
     /// End the current run: everything pushed since the previous close has
     /// this emphasis.
     pub fn close(&mut self, bold: bool, italic: bool) {
@@ -165,8 +178,13 @@ fn finish(seg: &mut String, out: &mut Vec<String>) {
 
 /// [`crate::shared::cap_parts`] for text that holds emphasis.
 pub(super) fn cap_parts(parts: &[(usize, &str)], sep: &str) -> Vec<(String, Vec<usize>)> {
-    let (mut texts, ids): (Vec<_>, Vec<_>) =
-        crate::shared::cap_parts(parts, sep).into_iter().unzip();
+    let parts: Vec<_> = parts.iter().map(|&(id, text)| (id, text, sep)).collect();
+    cap_joined(&parts)
+}
+
+/// [`crate::shared::cap_joined`] for text that holds emphasis.
+pub(super) fn cap_joined(parts: &[(usize, &str, &str)]) -> Vec<(String, Vec<usize>)> {
+    let (mut texts, ids): (Vec<_>, Vec<_>) = crate::shared::cap_joined(parts).into_iter().unzip();
     if texts.len() > 1 {
         rebalance_emphasis(&mut texts);
     }

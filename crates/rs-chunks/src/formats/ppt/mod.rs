@@ -12,14 +12,16 @@ pub mod to_markdown;
 
 use crate::chunk::Chunk;
 use crate::error::{ChunkError, Result};
+use crate::formats::doc::context::block_pages;
 use crate::formats::doc::structural::ChunkRecord;
 use crate::formats::doc::structural::{
     build_page_aware_chunks, build_section_chunks, build_semantic_chunks, build_sentence_chunks,
     build_sliding_window_chunks, build_structural_chunks,
 };
 use crate::formats::doc::text_extractor::{DocParagraph, ParagraphType};
-use crate::formats::doc::validate_mode_args;
+use crate::options::validate_mode_args;
 use crate::options::{ChunkMode, ChunkOptions};
+use crate::shared::{cover, PageSpan};
 use structural::{load_ppt_paragraphs, validate_ppt_path};
 
 /// Slide titles by 0-based ordinal: the first heading paragraph of each slide,
@@ -51,12 +53,15 @@ pub(super) fn slide_titles(
 pub(super) struct DeckInfo {
     titles: std::collections::HashMap<usize, String>,
     total_slides: usize,
+    /// The slides of each structured-document block.
+    slides: std::collections::HashMap<usize, PageSpan>,
 }
 
 impl DeckInfo {
     pub(super) fn of(paragraphs: &[DocParagraph], live_total: Option<usize>) -> Self {
         DeckInfo {
             titles: slide_titles(paragraphs),
+            slides: block_pages(paragraphs),
             // The live slide list is the true denominator; the paragraph
             // derivation undercounts when a trailing slide carries no text.
             total_slides: live_total.unwrap_or_else(|| {
@@ -82,7 +87,7 @@ impl DeckInfo {
     ) -> serde_json::Value {
         let ctx = &record.context;
         let slide_number = ctx.page_number;
-        serde_json::json!({
+        let mut metadata = serde_json::json!({
             "source": crate::shared::file_name(source),
             "chunk_index": chunk_index,
             "total_chunks": total,
@@ -101,7 +106,14 @@ impl DeckInfo {
                 "source_type": "ppt",
                 "total_slides": self.total_slides,
             },
-        })
+        });
+        // `slide_number` is where the chunk starts; say so when it runs on.
+        let ids = record.blocks.iter();
+        let span = cover(ids.filter_map(|id| self.slides.get(id).copied()));
+        if let Some((first, last)) = span.filter(|(first, last)| first < last) {
+            metadata["slide_range"] = serde_json::json!([first, last]);
+        }
+        metadata
     }
 }
 
@@ -357,12 +369,8 @@ pub fn stream(
 pub fn to_document_from_bytes(data: &[u8], source: &str) -> Result<crate::document::Document> {
     let (paragraphs, live_total) =
         structural::load_ppt_paragraphs_bytes(data).map_err(ChunkError::Parse)?;
-    Ok(crate::formats::doc::json::document(
-        &paragraphs,
-        source,
-        "ppt",
-        live_total,
-    ))
+    let doc = crate::formats::doc::json::document(&paragraphs, source, "ppt", live_total);
+    Ok(crate::formats::doc::json::with_properties(doc, data))
 }
 
 /// Chunk a `.ppt` structured document as [`chunk_from_bytes`] chunks the file.

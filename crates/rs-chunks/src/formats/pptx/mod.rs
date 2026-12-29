@@ -2,7 +2,7 @@
 //! Every mode builds directly from the package bytes.
 
 mod archive;
-mod chart;
+pub(crate) mod chart;
 mod classify;
 pub mod common;
 mod diagram;
@@ -142,16 +142,16 @@ fn check_mode(
     sentences_per_chunk: usize,
     paragraphs_per_page: usize,
 ) -> Result<()> {
-    let bad = |m: &str| Err(ChunkError::InvalidArg(m.into()));
+    crate::options::validate_mode_args(
+        mode,
+        window_size,
+        overlap,
+        sentences_per_chunk,
+        paragraphs_per_page,
+    )?;
     match mode {
-        "default" | "structural" | "section" | "semantic" => Ok(()),
-        "sentence" if sentences_per_chunk == 0 => bad("sentences_per_chunk must be greater than 0"),
-        "page_aware" if paragraphs_per_page == 0 => {
-            bad("paragraphs_per_page must be greater than 0")
-        }
-        "sliding_window" if window_size == 0 => bad("window_size must be greater than 0"),
-        "sliding_window" if overlap >= window_size => bad("overlap must be less than window_size"),
-        "sentence" | "page_aware" | "sliding_window" => Ok(()),
+        "default" | "structural" | "section" | "semantic" | "sentence" | "page_aware"
+        | "sliding_window" => Ok(()),
         other => Err(ChunkError::InvalidArg(format!(
             "Unknown PPTX mode: {other}"
         ))),
@@ -270,6 +270,7 @@ pub fn chunk_with_images_from_bytes(
     let total_slides = src.slides.len();
     let mut image_out: crate::chunk::ExtractedImages = Vec::new();
     let mut chunks: Vec<Chunk> = Vec::new();
+    let mut seen = crate::formats::zip_limits::Pictures::default();
     // The walker's pictures, as markdown and the JSON see them, so every
     // output names and describes the same images.
     for s in &src.slides {
@@ -282,12 +283,11 @@ pub fn chunk_with_images_from_bytes(
                 slide_walk::Item::Background { rid } => (None, rid),
                 _ => continue,
             };
-            let Some((name, data)) = source::Source::image_of(&mut archive, s, rid) else {
+            let Some(name) =
+                source::Source::image_of(&mut archive, s, rid, &mut seen, &mut image_out)
+            else {
                 continue;
             };
-            if !image_out.iter().any(|(n, _)| n == &name) {
-                image_out.push((name.clone(), data));
-            }
             chunks.push(Chunk::new(
                 name.clone(),
                 "image",

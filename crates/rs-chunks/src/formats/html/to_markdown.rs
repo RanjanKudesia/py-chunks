@@ -1,5 +1,7 @@
-use super::common::{parse_html_blocks, remove_comments, HtmlBlockType};
-use crate::formats::md::inline::literal;
+use super::common::{list_item, parse_html_blocks, remove_comments, HtmlBlockType};
+use crate::formats::md::common::fenced;
+use crate::formats::md::inline::{escape_block_start, literal};
+use crate::formats::md::list::MdList;
 
 fn escape_pipe(s: &str) -> String {
     s.replace('|', "\\|").replace(['\n', '\r'], " ")
@@ -10,32 +12,29 @@ pub(crate) fn blocks_to_markdown(blocks: &[super::common::HtmlBlock]) -> String 
 
     for block in blocks {
         let md = match block.block_type {
+            HtmlBlockType::Image => continue,
             HtmlBlockType::Heading => {
                 let level = (block.heading_level as usize).clamp(1, 6);
                 let hashes = "#".repeat(level);
                 format!("{} {}", hashes, literal(block.content.trim()))
             }
-            HtmlBlockType::Paragraph => literal(block.content.trim()),
-            HtmlBlockType::Code => {
-                format!("```\n{}\n```", block.content.trim_end())
+            HtmlBlockType::Paragraph => {
+                escape_block_start(&literal(block.content.trim())).into_owned()
             }
+            HtmlBlockType::Code => fenced("", block.content.trim_end()),
             HtmlBlockType::List => {
-                let mut lines = Vec::new();
-                for (i, item) in block.content.lines().enumerate() {
-                    let t = item.trim();
-                    if t.is_empty() {
-                        continue;
-                    }
-                    if block.is_ordered {
-                        lines.push(format!("{}. {}", i + 1, literal(t)));
-                    } else {
-                        lines.push(format!("- {}", literal(t)));
+                let guarded = |text| escape_block_start(&literal(text)).into_owned();
+                let mut list = MdList::default();
+                let mut out = String::new();
+                for item in block.content.lines() {
+                    let (level, text) = list_item(item);
+                    let text = text.trim_end();
+                    if !text.is_empty() {
+                        let level = level as u8;
+                        out.push_str(&list.line(0, level, block.is_ordered, None, &guarded(text)));
                     }
                 }
-                if lines.is_empty() {
-                    continue;
-                }
-                lines.join("\n")
+                out.trim_end().to_string()
             }
             HtmlBlockType::Table => {
                 let rows: Vec<Vec<String>> = block
@@ -57,14 +56,14 @@ pub(crate) fn blocks_to_markdown(blocks: &[super::common::HtmlBlock]) -> String 
                 let mut out = String::new();
                 for (i, row) in rows.iter().enumerate() {
                     out.push('|');
-                    for col in 0..max_cols {
+                    for col in 0..crate::shared::row_width(row.len(), rows.len(), max_cols) {
                         let cell = row.get(col).map(String::as_str).unwrap_or("");
                         out.push(' ');
                         out.push_str(cell);
                         out.push_str(" |");
                     }
                     out.push('\n');
-                    if i == 0 && rows.len() > 1 {
+                    if i == 0 {
                         out.push('|');
                         for _ in 0..max_cols {
                             out.push_str(" --- |");
@@ -81,12 +80,7 @@ pub(crate) fn blocks_to_markdown(blocks: &[super::common::HtmlBlock]) -> String 
         }
     }
 
-    let mut result = parts.join("\n\n");
-    while result.contains("\n\n\n") {
-        result = result.replace("\n\n\n", "\n\n");
-    }
-
-    result.trim().to_string()
+    parts.join("\n\n").trim().to_string()
 }
 
 pub(crate) fn html_to_markdown_str(html: &str) -> String {

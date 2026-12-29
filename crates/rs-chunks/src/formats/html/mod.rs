@@ -93,14 +93,15 @@ pub(crate) fn blocks_of(bytes: &[u8]) -> Vec<common::HtmlBlock> {
 }
 
 /// Give blocks the ids `json::Builder` gives them, from `next` on: one each,
-/// and a list's items take the ids after the list's own. Returns the next id.
+/// and a list's items, or a table's cell images, take the ids after its own.
+/// Returns the next id.
 pub(crate) fn number(blocks: &mut [common::HtmlBlock], mut next: usize) -> usize {
     for b in blocks {
         b.id = next;
-        next += 1 + if b.block_type == common::HtmlBlockType::List {
-            b.content.split('\n').count()
-        } else {
-            0
+        next += 1 + match b.block_type {
+            common::HtmlBlockType::List => b.content.split('\n').count(),
+            common::HtmlBlockType::Table => b.images.len(),
+            _ => 0,
         };
     }
     next
@@ -120,6 +121,7 @@ pub(crate) fn records_from_blocks(
     // Here, not in the parser: the markdown and the JSON keep a table whole.
     let blocks = blocks
         .into_iter()
+        .filter(|b| b.block_type != common::HtmlBlockType::Image)
         .flat_map(|b| {
             let parts = match b.block_type {
                 common::HtmlBlockType::Table | common::HtmlBlockType::Code => {
@@ -127,10 +129,16 @@ pub(crate) fn records_from_blocks(
                 }
                 _ => vec![b.content.clone()],
             };
-            parts
-                .into_iter()
-                .map(move |content| common::HtmlBlock { content, ..b })
+            parts.into_iter().map(move |content| common::HtmlBlock {
+                content,
+                images: Vec::new(),
+                ..b
+            })
         })
+        .collect::<Vec<common::HtmlBlock>>();
+    let regions: std::collections::HashMap<usize, &str> = blocks
+        .iter()
+        .filter_map(|b| Some((b.id, b.region?)))
         .collect();
     let mut records = match mode {
         "section" => section::build_section_chunks(blocks),
@@ -143,6 +151,16 @@ pub(crate) fn records_from_blocks(
         _ => structural::build_chunks_from_html_bytes(blocks),
     }?;
     for r in &mut records {
+        // No mode puts content and the rest of the page in one chunk, so a
+        // chunk that names a region holds nothing else.
+        let found: std::collections::BTreeSet<&str> = r
+            .blocks
+            .iter()
+            .filter_map(|id| regions.get(id).copied())
+            .collect();
+        if !found.is_empty() {
+            r.metadata["regions"] = serde_json::json!(found);
+        }
         crate::shared::put_blocks(&mut r.metadata, std::mem::take(&mut r.blocks));
     }
     Ok(records)

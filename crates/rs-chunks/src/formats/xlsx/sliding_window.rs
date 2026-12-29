@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::common::{
     cell_to_string, detect_header_row, row_is_empty_public, serialize_row_kv,
-    serialize_row_values_public, XlsxChunkRecord, CT_SLIDING_WINDOW,
+    serialize_row_values_public, stamp_last, Title, XlsxChunkRecord, CT_SLIDING_WINDOW,
 };
 
 fn row_slice_with_fill(row: &[Data], col_count: usize) -> Vec<Data> {
@@ -48,18 +48,6 @@ pub fn build_sliding_window_chunks(
         return Err("overlap must be less than window_size".to_string());
     }
 
-    let workbook_sheet_names = book.sheet_names();
-    let selected_sheets = if sheet_names.is_empty() {
-        workbook_sheet_names.clone()
-    } else {
-        for sheet_name in &sheet_names {
-            if !workbook_sheet_names.iter().any(|name| name == sheet_name) {
-                return Err(format!("Sheet '{sheet_name}' not found"));
-            }
-        }
-        sheet_names
-    };
-
     let mut chunks = Vec::new();
     let mut chunk_index = 0usize;
     let step = window_size - overlap;
@@ -67,15 +55,13 @@ pub fn build_sliding_window_chunks(
     let mut readable_sheets = 0usize;
     let mut first_sheet_error: Option<String> = None;
     let mut skipped_sheets: Vec<String> = Vec::new();
-    for sheet_name in selected_sheets {
-        let sheet_index = workbook_sheet_names
-            .iter()
-            .position(|name| name == &sheet_name)
-            .unwrap_or(0);
+    for sheet in book.select(&sheet_names)? {
+        let sheet_name = sheet.name.clone();
+        let sheet_index = sheet.index;
 
         // A sheet calamine cannot read (chart sheets, XLM macro sheets) must not
         // take the whole workbook down with it — skip it and keep going.
-        let range = match book.range(&sheet_name) {
+        let range = match sheet.range() {
             Ok(range) => {
                 readable_sheets += 1;
                 range
@@ -98,13 +84,14 @@ pub fn build_sliding_window_chunks(
             continue;
         }
 
-        let header_row_index = detect_header_row(&rows);
-        let headers = build_headers(&rows, header_row_index, col_count);
-        let data_start_row = super::common::data_start_with_header_fallback(
-            &rows,
-            header_row_index,
-            skip_empty_rows,
-        );
+        let mut title = Title::of(&rows, base_row_index);
+        let base_col = range.start().map_or(0, |(_, col)| col as usize);
+        let base_row_index = base_row_index + title.skip;
+        let rows = &rows[title.skip..];
+        let header_row_index = detect_header_row(rows);
+        let headers = build_headers(rows, header_row_index, col_count);
+        let data_start_row =
+            super::common::data_start_with_header_fallback(rows, header_row_index, skip_empty_rows);
 
         let mut data_rows: Vec<(usize, Vec<Data>)> = Vec::new();
         for (row_index, row) in rows.iter().enumerate().skip(data_start_row) {
@@ -125,7 +112,7 @@ pub fn build_sliding_window_chunks(
             let end = (start + window_size).min(data_rows.len());
             let window = &data_rows[start..end];
 
-            let content = window
+            let mut content = window
                 .iter()
                 .map(|(_, cells)| {
                     if include_headers {
@@ -137,6 +124,9 @@ pub fn build_sliding_window_chunks(
                 .collect::<Vec<_>>()
                 .join("\n");
 
+            let mut shown = title.prefix(&mut content);
+            shown.extend(window.iter().map(|r| r.0));
+
             let start_row = window.first().map(|(idx, _)| *idx).unwrap_or(0);
             let end_row = window.last().map(|(idx, _)| *idx).unwrap_or(start_row);
 
@@ -146,6 +136,7 @@ pub fn build_sliding_window_chunks(
                 metadata: json!({
                     "sheet_name": sheet_name,
                     "sheet_index": sheet_index,
+                    "blocks": [sheet.table_id],
                     "window_size": window_size,
                     "overlap": overlap,
                     "actual_row_count": window.len(),
@@ -157,6 +148,7 @@ pub fn build_sliding_window_chunks(
                     "chunk_index": chunk_index,
                 }),
             });
+            stamp_last(&mut chunks, sheet, shown, base_col, col_count);
 
             chunk_index += 1;
             window_index += 1;

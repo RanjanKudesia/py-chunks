@@ -59,6 +59,18 @@ pub enum HtmlBlockType {
     Code,
     Table,
     List,
+    /// Only the structured document reads these; chunks and markdown do not.
+    Image,
+}
+
+/// An `<img>`: what the structured document records of it.
+#[derive(Debug, Clone, Default)]
+pub struct HtmlImage {
+    pub alt: Option<String>,
+    /// The file name of its `src`; none for a `data:` URI.
+    pub name: Option<String>,
+    /// In a table block: the (row, cell) of the content that holds it.
+    pub cell: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +85,129 @@ pub struct HtmlBlock {
     /// The structured document's id of this block (set by `blocks_of`, and
     /// by `lower` to the document's own): what a chunk's `blocks` lists.
     pub id: usize,
+    /// An image block's one image, or the images in a table's cells.
+    pub images: Vec<HtmlImage>,
+    /// Set when the block is in the page's header, navigation, footer or a
+    /// sidebar rather than its content: one of [`REGIONS`].
+    pub region: Option<&'static str>,
+}
+
+/// The parts of a page that are not its content.
+pub const REGIONS: [&str; 4] = ["footer", "header", "navigation", "sidebar"];
+
+/// Deepest nesting followed for regions.
+const MAX_OPEN: usize = 512;
+
+/// An element still open, as far as regions are concerned.
+struct Open {
+    name: String,
+    /// The region of what is inside it, its own or an ancestor's.
+    region: Option<&'static str>,
+    /// Whether a `<header>` / `<footer>` inside it is its own, not the page's.
+    sectioning: bool,
+}
+
+/// The region the start tag `raw` of element `name` opens (its ARIA role, else
+/// the element per the HTML standard), and whether it sections the page.
+fn region_of(raw: &str, name: &str, inside: &[Open]) -> (Option<&'static str>, bool) {
+    let role = raw
+        .as_bytes()
+        .windows(4)
+        .any(|w| w.eq_ignore_ascii_case(b"role"))
+        .then(|| super::json::attr(raw, 0, &raw.to_ascii_lowercase(), "role"))
+        .flatten()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let role = role.split_whitespace().next().unwrap_or("");
+    let region = match role {
+        "banner" => Some("header"),
+        "navigation" => Some("navigation"),
+        "contentinfo" => Some("footer"),
+        "complementary" => Some("sidebar"),
+        _ => match name {
+            "nav" => Some("navigation"),
+            "aside" => Some("sidebar"),
+            "header" | "footer" if !inside.iter().any(|o| o.sectioning) => {
+                Some(if name == "header" { "header" } else { "footer" })
+            }
+            _ => None,
+        },
+    };
+    let sectioning = matches!(name, "article" | "section" | "main" | "aside" | "nav")
+        || matches!(
+            role,
+            "article" | "region" | "main" | "navigation" | "complementary"
+        );
+    (region, sectioning)
+}
+
+fn image_block(image: HtmlImage) -> HtmlBlock {
+    HtmlBlock {
+        block_type: HtmlBlockType::Image,
+        content: String::new(),
+        heading_level: 0,
+        is_ordered: false,
+        id: 0,
+        images: vec![image],
+        region: None,
+    }
+}
+
+fn image_of(tag: &str) -> HtmlImage {
+    let lower = tag.to_ascii_lowercase();
+    let lower = &lower[..lower.len() - 1];
+    let value = |name| super::json::attr(tag, 0, lower, name).map(|v| decode_html_entities(&v));
+    HtmlImage {
+        alt: value("alt")
+            .map(|v| collapse_whitespace(&v))
+            .filter(|v| !v.is_empty()),
+        name: value("src").and_then(|src| {
+            let src = src.trim();
+            if src
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+            {
+                return None;
+            }
+            let path = src.split(['?', '#']).next()?;
+            let name = path.rsplit(['/', '\\']).next()?;
+            (!name.is_empty()).then(|| name.to_string())
+        }),
+        cell: None,
+    }
+}
+
+/// The `<img>`s of a piece of markup, each with whether text comes before it.
+fn images_in(html: &str) -> Vec<(HtmlImage, bool)> {
+    let mut out = Vec::new();
+    let mut seen_text = false;
+    let mut i = 0usize;
+    while i < html.len() {
+        if html.as_bytes()[i] != b'<' {
+            let end = html[i..].find('<').map_or(html.len(), |k| i + k);
+            seen_text = seen_text || !decode_html_entities(&html[i..end]).trim().is_empty();
+            i = end;
+            continue;
+        }
+        if let Some(after) = skip_non_element_markup(html, i) {
+            i = after;
+            continue;
+        }
+        let Some(tag) = parse_tag_at(html, i) else {
+            seen_text = true;
+            i += 1;
+            continue;
+        };
+        if !tag.is_closing && tag.name == "img" {
+            out.push((image_of(&html[i..tag.end]), seen_text));
+        }
+        i = if !tag.is_closing && is_ignored_container(&tag.name) {
+            ignored_end(html, &tag)
+        } else {
+            tag.end
+        };
+    }
+    out
 }
 
 // ── Chunk output ──────────────────────────────────────────────────────────────
@@ -426,6 +561,20 @@ pub fn find_block_end(s: &str, from: usize, tag: &str) -> (usize, bool) {
     (s.len(), false)
 }
 
+/// Where an ignored element ends. `<svg/>`, or XHTML's `<script/>`, is the whole
+/// element: there is no end tag to look for.
+fn ignored_end(html: &str, tag: &ParsedTag) -> usize {
+    if tag.is_self_closing {
+        return tag.end;
+    }
+    if is_rawtext_element(&tag.name) {
+        find_rawtext_end(html, tag.end, &tag.name)
+    } else {
+        find_matching_tag_end(html, tag.end, &tag.name)
+    }
+    .unwrap_or(html.len())
+}
+
 pub fn is_ignored_container(tag: &str) -> bool {
     matches!(
         tag,
@@ -545,6 +694,11 @@ pub fn parse_html_blocks(html: &str) -> Vec<HtmlBlock> {
     // still win: this flushes before one starts and resumes after it ends, so
     // nesting and document order are unchanged.
     let mut loose = String::new();
+    // Images met after some of the loose text: they follow its paragraph.
+    let mut pending: Vec<HtmlBlock> = Vec::new();
+    let mut open: Vec<Open> = Vec::new();
+    // The region of the text being read.
+    let mut region: Option<&'static str> = None;
 
     macro_rules! flush_loose {
         () => {
@@ -557,9 +711,12 @@ pub fn parse_html_blocks(html: &str) -> Vec<HtmlBlock> {
                         heading_level: 0,
                         is_ordered: false,
                         id: 0,
+                        images: Vec::new(),
+                        region,
                     });
                 }
             }
+            blocks.append(&mut pending);
             loose.clear();
         };
     }
@@ -592,6 +749,14 @@ pub fn parse_html_blocks(html: &str) -> Vec<HtmlBlock> {
             continue;
         };
         if tag.is_closing {
+            if let Some(at) = open.iter().rposition(|o| o.name == tag.name) {
+                let outer = at.checked_sub(1).and_then(|i| open[i].region);
+                if outer != region {
+                    flush_loose!();
+                    region = outer;
+                }
+                open.truncate(at);
+            }
             if breaks_line_when_loose(&tag.name) && !loose.ends_with('\n') {
                 loose.push('\n');
             }
@@ -602,12 +767,7 @@ pub fn parse_html_blocks(html: &str) -> Vec<HtmlBlock> {
             // Flush first: a <script> body must not be swept into the text
             // gathered around it.
             flush_loose!();
-            i = if is_rawtext_element(&tag.name) {
-                find_rawtext_end(html, tag.end, &tag.name)
-            } else {
-                find_matching_tag_end(html, tag.end, &tag.name)
-            }
-            .unwrap_or(html.len());
+            i = ignored_end(html, &tag);
             continue;
         }
         if tag.name == "hr" {
@@ -617,7 +777,40 @@ pub fn parse_html_blocks(html: &str) -> Vec<HtmlBlock> {
             i = tag.end;
             continue;
         }
-        let Some(block_type) = tag_to_block_type(&tag.name) else {
+        if tag.name == "img" {
+            let mut image = image_block(image_of(&html[i..tag.end]));
+            image.region = region;
+            if loose.trim().is_empty() {
+                blocks.push(image);
+            } else {
+                pending.push(image);
+            }
+            i = tag.end;
+            continue;
+        }
+        let block_type = tag_to_block_type(&tag.name);
+        let (own, sectioning) = region_of(&html[i..tag.end], &tag.name, &open);
+        // `<main>` is content by definition, even after a `<nav>` left open.
+        let inner = if tag.name == "main" {
+            None
+        } else {
+            own.or(region)
+        };
+        let Some(block_type) = block_type else {
+            // A plain element is followed too when it could be taken for the
+            // close of one that matters.
+            let matters = sectioning || own.is_some() || open.iter().any(|o| o.name == tag.name);
+            if matters && !tag.is_self_closing && open.len() < MAX_OPEN {
+                if inner != region {
+                    flush_loose!();
+                    region = inner;
+                }
+                open.push(Open {
+                    name: tag.name.clone(),
+                    region,
+                    sectioning,
+                });
+            }
             if breaks_line_when_loose(&tag.name) && !loose.ends_with('\n') {
                 loose.push('\n');
             }
@@ -630,18 +823,48 @@ pub fn parse_html_blocks(html: &str) -> Vec<HtmlBlock> {
         // An omitted end tag used to discard the whole block: w3c_html40_cover.htm
         // yielded 611 characters out of 53 KB. Infer the implicit close instead.
         let (end, _explicit) = find_block_end(html, tag.end, &tag.name);
-        if let Some(content) = extract_block_content(&html[i..end], &tag.name, block_type) {
-            if !content.is_empty() {
-                let heading_level = heading_level_from_tag(&tag.name);
-                blocks.push(HtmlBlock {
-                    block_type,
-                    content,
-                    heading_level,
-                    is_ordered: tag.name == "ol",
-                    id: 0,
-                });
-            }
+        let raw = &html[i..end];
+        if block_type == HtmlBlockType::Table {
+            // What is in the table but in no cell comes before it.
+            blocks.extend(
+                parse_html_blocks(&outside_cells(raw))
+                    .into_iter()
+                    .map(|b| HtmlBlock { region: inner, ..b }),
+            );
         }
+        let mut cell_images = Vec::new();
+        // `before` and `after` the block: the images it cannot hold itself.
+        let (content, before, after) = if block_type == HtmlBlockType::Table {
+            let mut outside = (Vec::new(), Vec::new());
+            let content = render_table_with(raw, "\n", 0, Some((&mut cell_images, &mut outside)));
+            (content, outside.0, outside.1)
+        } else {
+            let (after, before): (Vec<_>, Vec<_>) =
+                images_in(raw).into_iter().partition(|(_, after)| *after);
+            let images = |v: Vec<(HtmlImage, bool)>| v.into_iter().map(|(img, _)| img).collect();
+            (
+                extract_block_content(raw, &tag.name, block_type),
+                images(before),
+                images(after),
+            )
+        };
+        let image_block = |image| HtmlBlock {
+            region: inner,
+            ..image_block(image)
+        };
+        blocks.extend(before.into_iter().map(image_block));
+        if let Some(content) = content.filter(|c| !c.is_empty()) {
+            blocks.push(HtmlBlock {
+                block_type,
+                content,
+                heading_level: heading_level_from_tag(&tag.name),
+                is_ordered: tag.name == "ol",
+                id: 0,
+                images: cell_images,
+                region: inner,
+            });
+        }
+        blocks.extend(after.into_iter().map(image_block));
         i = end;
     }
     flush_loose!();
@@ -657,8 +880,10 @@ pub fn parse_html_blocks(html: &str) -> Vec<HtmlBlock> {
 fn bound_block_size(blocks: Vec<HtmlBlock>) -> Vec<HtmlBlock> {
     let mut out = Vec::with_capacity(blocks.len());
     for block in blocks {
-        if matches!(block.block_type, HtmlBlockType::Table | HtmlBlockType::Code)
-            || block.content.chars().count() <= MAX_CHUNK_CHARS
+        if matches!(
+            block.block_type,
+            HtmlBlockType::Table | HtmlBlockType::Code | HtmlBlockType::Image
+        ) || block.content.chars().count() <= MAX_CHUNK_CHARS
         {
             out.push(block);
             continue;
@@ -672,6 +897,8 @@ fn bound_block_size(blocks: Vec<HtmlBlock>) -> Vec<HtmlBlock> {
                 heading_level: block.heading_level,
                 is_ordered: block.is_ordered,
                 id: 0,
+                images: Vec::new(),
+                region: block.region,
             });
         }
     }
@@ -705,14 +932,28 @@ pub fn extract_block_content(raw: &str, tag: &str, block_type: HtmlBlockType) ->
             }
         }
         HtmlBlockType::List => {
-            let mut items = Vec::new();
+            let mut items: Vec<String> = Vec::new();
+            // Lists open around the current position, this one included.
+            let (mut open, mut seen, mut level) = (0usize, 0usize, None);
             for li_raw in extract_tag_blocks(raw, "li") {
+                let at = li_raw.as_ptr() as usize - raw.as_ptr() as usize;
+                list_parts(&raw[seen..at], &mut open, |_, _| {});
+                seen = at + li_raw.len();
                 if let Some(inner) = extract_inner_html(li_raw, "li") {
-                    // Items of a list inside this one are lines of their own.
-                    let item = lines_of(&inner, |t| matches!(t, "li" | "ul" | "ol"));
-                    if !item.is_empty() {
-                        items.push(item);
-                    }
+                    // Items of a list inside this one are lines of their own,
+                    // indented by how deep they sit.
+                    list_parts(&inner, &mut open, |part, open| {
+                        for line in lines_of(part, |t| t == "li").lines() {
+                            // No level is skipped: the first item is a
+                            // top-level one, and a child is one below.
+                            let depth = open
+                                .saturating_sub(1)
+                                .min(level.map_or(0, |l| l + 1))
+                                .min(MAX_LIST_LEVEL);
+                            level = Some(depth);
+                            items.push(format!("{}{line}", "  ".repeat(depth)));
+                        }
+                    });
                 }
             }
             if items.is_empty() {
@@ -721,8 +962,43 @@ pub fn extract_block_content(raw: &str, tag: &str, block_type: HtmlBlockType) ->
                 Some(items.join("\n"))
             }
         }
-        HtmlBlockType::Table => render_table(raw),
+        HtmlBlockType::Table => render_table_with(raw, "\n", 0, None),
+        HtmlBlockType::Image => None,
     }
+}
+
+/// The deepest list level told apart; deeper items are shown at it.
+pub(crate) const MAX_LIST_LEVEL: usize = 8;
+
+/// Cut `html` at each list tag, keeping count of the lists `open`, and give
+/// every part between them to `part`.
+fn list_parts(html: &str, open: &mut usize, mut part: impl FnMut(&str, usize)) {
+    let (mut from, mut i) = (0, 0);
+    while i < html.len() {
+        if html.as_bytes()[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if let Some(after) = skip_non_element_markup(html, i) {
+            i = after;
+            continue;
+        }
+        let Some(tag) = parse_tag_at(html, i) else {
+            i += 1;
+            continue;
+        };
+        if matches!(tag.name.as_str(), "ul" | "ol") {
+            part(&html[from..i], *open);
+            from = tag.end;
+            if tag.is_closing {
+                *open = open.saturating_sub(1);
+            } else if !tag.is_self_closing {
+                *open += 1;
+            }
+        }
+        i = tag.end;
+    }
+    part(&html[from..], *open);
 }
 
 /// Blocks of `tag` that are *direct* content of `html` — occurrences inside a
@@ -817,24 +1093,84 @@ fn extract_blocks_skipping_nested<'a>(html: &'a str, tag: &str, container: &str)
     out
 }
 
+/// What a table holds outside its cells, as markup of its own that goes before
+/// it, as browsers place it: the stray text, then each caption as a paragraph.
+/// The table's own tags are dropped, so the result holds no table.
+fn outside_cells(raw: &str) -> String {
+    let inner = extract_inner_html(raw, "table").unwrap_or_else(|| raw.to_string());
+    let captions = extract_blocks_skipping_nested(&inner, "caption", "table");
+    let mut taken = captions.clone();
+    for tr in extract_blocks_skipping_nested(&inner, "tr", "table") {
+        taken.extend(extract_blocks_skipping_nested(tr, "th", "table"));
+        taken.extend(extract_blocks_skipping_nested(tr, "td", "table"));
+    }
+    taken.sort_by_key(|t| t.as_ptr());
+    let mut rest = String::new();
+    let mut from = 0;
+    for t in taken {
+        let at = t.as_ptr() as usize - inner.as_ptr() as usize;
+        rest.push_str(&inner[from.min(at)..at]);
+        from = from.max(at + t.len());
+    }
+    rest.push_str(&inner[from..]);
+    let mut out = String::new();
+    let mut i = 0;
+    while let Some(k) = rest[i..].find('<') {
+        let at = i + k;
+        out.push_str(&rest[i..at]);
+        let tag = parse_tag_at(&rest, at);
+        i = tag.as_ref().map_or(at + 1, |t| t.end);
+        match tag.as_ref().map(|t| t.name.as_str()) {
+            Some("table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "caption") => {
+                out.push_str("<br>")
+            }
+            _ => out.push_str(&rest[at..i]),
+        }
+    }
+    out.push_str(&rest[i..]);
+    for caption in captions {
+        if let Some(text) = extract_inner_html(caption, "caption") {
+            out.push_str("<p>");
+            out.push_str(&text);
+            out.push_str("</p>");
+        }
+    }
+    out
+}
+
+/// How deep tables in cells are read as tables; below that, as the text they
+/// hold. Each level reads what is inside it again, so the time taken by a page of
+/// nothing but nested tables would grow with the square of its size.
+const MAX_NESTED_TABLES: usize = 32;
+
+/// Images outside a table's cells: before it and after it.
+type Outside = (Vec<HtmlImage>, Vec<HtmlImage>);
+
 /// Render one `<table>` as `cell | cell` rows, one row per line.
 ///
 /// Nested tables are rendered in place, inside the cell that holds them,
 /// instead of leaking their rows into the parent and losing their cell
 /// separators (TECH_DEBT #24).
-fn render_table(raw: &str) -> Option<String> {
-    render_table_with(raw, "\n")
-}
-
+///
 /// `row_sep` is `"\n"` at the top level, so one row reads as one line. A table
 /// nested inside a cell uses `" / "` instead: its rows must stay on the parent
 /// row's line, or a single outer row looks like several.
-fn render_table_with(raw: &str, row_sep: &str) -> Option<String> {
+///
+/// `images`, when asked for, gets those of the cells the text keeps (each
+/// with its `cell`) and, apart, those of dropped cells.
+fn render_table_with(
+    raw: &str,
+    row_sep: &str,
+    depth: usize,
+    images: Option<(&mut Vec<HtmlImage>, &mut Outside)>,
+) -> Option<String> {
     let inner = extract_inner_html(raw, "table").unwrap_or_else(|| raw.to_string());
     // Each row's texts with the column they start in, spans counted, so a value
     // stays under its heading whatever is empty or merged before it.
     let mut rows: Vec<Vec<(usize, String)>> = Vec::new();
     let mut held: std::collections::HashMap<usize, usize> = Default::default();
+    // (row, column, image).
+    let mut found: Vec<(usize, usize, HtmlImage)> = Vec::new();
     for tr_raw in extract_blocks_skipping_nested(&inner, "tr", "table") {
         let mut raws = extract_blocks_skipping_nested(tr_raw, "th", "table");
         raws.extend(extract_blocks_skipping_nested(tr_raw, "td", "table"));
@@ -842,11 +1178,19 @@ fn render_table_with(raw: &str, row_sep: &str) -> Option<String> {
         let mut row = Vec::new();
         let mut spanned = Vec::new();
         let mut at = 0usize;
+        let first_image = found.len();
         for cell_raw in raws {
             while held.contains_key(&at) {
                 at += 1;
             }
-            let text = cell_text(cell_raw);
+            if images.is_some() {
+                found.extend(
+                    images_in(cell_raw)
+                        .into_iter()
+                        .map(|(img, _)| (rows.len(), at, img)),
+                );
+            }
+            let text = cell_text(cell_raw, depth);
             if !text.is_empty() {
                 row.push((at, text));
             }
@@ -865,6 +1209,11 @@ fn render_table_with(raw: &str, row_sep: &str) -> Option<String> {
         });
         if !row.is_empty() {
             rows.push(row);
+        } else {
+            // The row is not kept: its images are in no cell.
+            found[first_image..]
+                .iter_mut()
+                .for_each(|f| f.1 = usize::MAX);
         }
     }
     // Columns with no text in any row are layout, not data.
@@ -874,6 +1223,12 @@ fn render_table_with(raw: &str, row_sep: &str) -> Option<String> {
     // ponytail: past a million cells a hostile page's padding would outgrow
     // its text many times over, so such a table is left unaligned.
     let aligned = columns.len().saturating_mul(rows.len()) <= 1_000_000;
+    // Where each row's cells ended up, for the images in them.
+    let mut texts: Vec<Vec<String>> = Vec::new();
+    let starts: Vec<Vec<usize>> = rows
+        .iter()
+        .map(|row| row.iter().map(|(at, _)| *at).collect())
+        .collect();
     let rows: Vec<String> = rows
         .into_iter()
         .map(|row| {
@@ -884,9 +1239,35 @@ fn render_table_with(raw: &str, row_sep: &str) -> Option<String> {
                 }
                 cells.push(text);
             }
-            cells.join(" | ")
+            let line = cells.join(" | ");
+            if !found.is_empty() {
+                texts.push(cells);
+            }
+            line
         })
         .collect();
+    if let Some((in_cells, outside)) = images {
+        for (row, at, mut image) in found {
+            let cell = texts.get(row).and_then(|cells| {
+                let i = if aligned {
+                    columns.binary_search(&at).ok()?
+                } else {
+                    starts[row].iter().position(|&c| c == at)?
+                };
+                // A cell's own " | " splits it when the row is split again.
+                let before = cells.get(..i).filter(|_| i < cells.len())?;
+                Some(before.iter().map(|c| 1 + c.matches(" | ").count()).sum())
+            });
+            match cell {
+                Some(cell) => {
+                    image.cell = Some((row, cell));
+                    in_cells.push(image);
+                }
+                None if row == 0 => outside.0.push(image),
+                None => outside.1.push(image),
+            }
+        }
+    }
     (!rows.is_empty()).then(|| rows.join(row_sep))
 }
 
@@ -907,11 +1288,14 @@ fn span(cell: &str, name: &str) -> usize {
 }
 
 /// The text of one `<td>` / `<th>`, tables inside it rendered in place.
-fn cell_text(raw: &str) -> String {
+fn cell_text(raw: &str, depth: usize) -> String {
     let inner = ["td", "th"]
         .iter()
         .find_map(|t| extract_inner_html(raw, t))
         .unwrap_or_default();
+    if depth >= MAX_NESTED_TABLES {
+        return lines_of(&inner, |_| false);
+    }
     // The cell's own text excludes its nested tables — otherwise their cells
     // appear twice: once run together by strip_tags, once rendered below.
     let nested_tables = extract_tag_blocks(&inner, "table");
@@ -920,11 +1304,10 @@ fn cell_text(raw: &str) -> String {
         own_text = own_text.replace(*nested, " ");
     }
     let mut parts = vec![lines_of(&own_text, |_| false)];
-    parts.extend(
-        nested_tables
-            .iter()
-            .filter_map(|t| render_table_with(t, " / ")),
-    );
+    for table in &nested_tables {
+        parts.push(lines_of(&outside_cells(table), |_| false));
+        parts.extend(render_table_with(table, " / ", depth + 1, None));
+    }
     parts.retain(|p| !p.is_empty());
     parts.join(" ")
 }
@@ -996,7 +1379,11 @@ pub fn strip_tags(input: &str, breaks: fn(&str) -> bool) -> String {
             }
             if let Some(tag) = parse_tag_at(input, i) {
                 if separates(&tag.name) {
-                    out.push(if breaks(&tag.name) { '\n' } else { ' ' });
+                    let c = if breaks(&tag.name) { '\n' } else { ' ' };
+                    // Two block tags in a row are one break; two `<br>` are two.
+                    if c != '\n' || tag.name == "br" || !out.ends_with('\n') {
+                        out.push(c);
+                    }
                 }
                 i = tag.end;
                 continue;
@@ -1017,6 +1404,12 @@ pub fn strip_tags(input: &str, breaks: fn(&str) -> bool) -> String {
     decode_html_entities(&out)
 }
 
+/// A list item line as `(level, text)`: two spaces of indent per level.
+pub(crate) fn list_item(line: &str) -> (usize, &str) {
+    let text = line.trim_start_matches(' ');
+    (((line.len() - text.len()) / 2).min(MAX_LIST_LEVEL), text)
+}
+
 /// Text that has to stay on one line — a heading, a table cell — or, with
 /// `breaks`, one line per list item. A line break in the page's source is a
 /// space, and so is a `<br>`: kept, it would end the heading, the row or the item.
@@ -1035,14 +1428,15 @@ pub fn normalize_inline_text(input: &str) -> String {
         .join("\n")
 }
 
+/// Code as written: indentation and blank lines stay, but not the blank lines
+/// around it.
 pub fn normalize_code_text(input: &str) -> String {
     input
         .lines()
-        .map(|l| l.trim_end().to_string())
-        .filter(|l| !l.trim().is_empty())
+        .map(str::trim_end)
         .collect::<Vec<_>>()
         .join("\n")
-        .trim()
+        .trim_matches('\n')
         .to_string()
 }
 
@@ -1072,81 +1466,99 @@ pub fn is_noise_text(text: &str) -> bool {
 
 pub(crate) fn decode_html_entities(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] != '&' {
-            out.push(chars[i]);
-            i += 1;
-            continue;
-        }
-        let mut j = i + 1;
-        while j < chars.len() && j - i <= 12 && chars[j] != ';' {
-            j += 1;
-        }
-        if j < chars.len() && chars[j] == ';' {
-            let entity: String = chars[i + 1..j].iter().collect();
-            if let Some(decoded) = decode_entity(&entity) {
-                out.push_str(&decoded);
-                i = j + 1;
-                continue;
+    let mut rest = input;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        match decode_entity(rest) {
+            Some((text, used)) => {
+                out.push_str(&text);
+                rest = &rest[used..];
             }
+            None => out.push('&'),
         }
-        out.push(chars[i]);
-        i += 1;
     }
+    out.push_str(rest);
     out
 }
 
-fn decode_entity(entity: &str) -> Option<String> {
-    match entity {
-        "amp" => Some("&".to_string()),
-        "lt" => Some("<".to_string()),
-        "gt" => Some(">".to_string()),
-        "quot" => Some("\"".to_string()),
-        "apos" | "#39" => Some("'".to_string()),
-        // These four are deliberately lossy: HTML is flattened to plain text,
-        // and a non-breaking space or a bullet glyph reads better normalised.
-        // Everything else should be its real character.
-        "nbsp" => Some(" ".to_string()),
-        "bull" => Some("*".to_string()),
-        "mdash" | "ndash" | "minus" => Some("-".to_string()),
-        _ => {
-            // Numeric references and the rest of the named table live in the
-            // shared resolver, so HTML gets the same coverage as the XML
-            // walkers instead of its own short list — "&copy;" used to survive
-            // into the output verbatim.
-            let resolved = crate::entities::resolve_entity(entity);
-            // The resolver echoes "&name;" back for anything it doesn't know;
-            // returning None there keeps the original text untouched.
-            (resolved != format!("&{entity};")).then_some(resolved)
-        }
+/// The reference at the start of `s`, just past its `&`: the text it stands for
+/// and how much of `s` it takes. Without the `;` only the names HTML has always
+/// allowed that way are read: those of Latin-1 and `amp`, `lt`, `gt`, `quot`.
+fn decode_entity(s: &str) -> Option<(String, usize)> {
+    // The longest HTML name has 31 characters.
+    let len = s
+        .bytes()
+        .take(32)
+        .position(|b| !(b.is_ascii_alphanumeric() || b == b'#'))
+        .unwrap_or(s.len().min(32));
+    if s[len..].starts_with(';') {
+        let name = &s[..len];
+        let text = match name {
+            // These are deliberately lossy: HTML is flattened to plain text,
+            // and a non-breaking space or a bullet glyph reads better normalised.
+            // Everything else should be its real character.
+            "nbsp" => Some(" ".to_string()),
+            "bull" => Some("*".to_string()),
+            "mdash" | "ndash" | "minus" => Some("-".to_string()),
+            _ => {
+                // The resolver echoes "&name;" back for anything it does not
+                // know; the text is then left as it was.
+                let resolved = crate::entities::resolve_entity(name);
+                (resolved != format!("&{name};")).then_some(resolved)
+            }
+        };
+        return text.map(|t| (t, len + 1));
     }
+    // `&copy2010` is © and 2010: the longest legacy name that starts `s`.
+    (2..=len.min(6)).rev().find_map(|n| {
+        let name = &s[..n];
+        if name == "nbsp" {
+            return Some((" ".to_string(), n));
+        }
+        let text = crate::entities::resolve_entity(name);
+        let legacy = matches!(name, "amp" | "lt" | "gt" | "quot")
+            || matches!(text.chars().next(), Some('\u{a0}'..='\u{ff}'))
+                && text.chars().count() == 1;
+        legacy.then_some((text, n))
+    })
 }
 
+/// `input` without its comments, and without what its scripts and styles hold:
+/// neither is text. A `<!--` inside those, a `<textarea>`, a title or a quoted
+/// attribute opens no comment.
 pub fn remove_comments(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(b"<!--") {
-            // Skip everything inside the comment.
-            i += 4;
-            while i < bytes.len() && !bytes[i..].starts_with(b"-->") {
-                i += 1;
+    // `input[..from]` is dealt with.
+    let (mut from, mut i) = (0, 0);
+    while let Some(k) = input[i..].find('<') {
+        let at = i + k;
+        if let Some(after) = skip_non_element_markup(input, at) {
+            if input[at..].starts_with("<!--") {
+                out.push_str(&input[from..at]);
+                from = after;
             }
-            if bytes[i..].starts_with(b"-->") {
-                i += 3;
-            }
+            i = after;
             continue;
         }
-        // Non-comment run: advance until the next comment start and push as-is.
-        // '<' is ASCII so byte positions of "<!--" are valid char boundaries.
-        let text_start = i;
-        while i < bytes.len() && !bytes[i..].starts_with(b"<!--") {
-            i += 1;
+        let Some(tag) = parse_tag_at(input, at) else {
+            i = at + 1;
+            continue;
+        };
+        i = tag.end;
+        if tag.is_closing || tag.is_self_closing || !is_rawtext_element(&tag.name) {
+            continue;
         }
-        out.push_str(&input[text_start..i]);
+        let end = find_rawtext_end(input, tag.end, &tag.name);
+        i = end.unwrap_or(input.len());
+        if matches!(tag.name.as_str(), "script" | "style") {
+            out.push_str(&input[from..tag.end]);
+            // Its end tag stays.
+            from = end.map_or(i, |end| {
+                input[tag.end..end].rfind('<').map_or(end, |c| tag.end + c)
+            });
+        }
     }
+    out.push_str(&input[from..]);
     out
 }

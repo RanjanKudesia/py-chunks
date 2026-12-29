@@ -4,6 +4,8 @@
 
 mod book;
 pub mod common;
+mod grid;
+mod hidden;
 pub mod images;
 mod json;
 mod lower;
@@ -134,7 +136,7 @@ pub fn chunk_document(
 ) -> Result<Vec<Chunk>> {
     check_args(mode, rows_per_chunk, window_size, overlap, 2000)?;
     records(
-        &lower::book(doc),
+        &lower::book(doc).map_err(ChunkError::Parse)?,
         mode,
         rows_per_chunk,
         window_size,
@@ -150,7 +152,9 @@ pub fn chunk_document(
 
 /// Markdown for a spreadsheet structured document.
 pub fn markdown_from_document(doc: &crate::document::Document) -> Result<String> {
-    to_markdown::markdown_from_book(&lower::book(doc)).map_err(ChunkError::Parse)
+    lower::book(doc)
+        .and_then(|book| to_markdown::markdown_from_book(&book))
+        .map_err(ChunkError::Parse)
 }
 
 /// The mode and its parameters, checked before the workbook is read.
@@ -285,15 +289,13 @@ fn records(
             skip_empty_rows,
         ),
     }?;
-    // A chunk's rows are in its sheet's one table block.
+    // `blocks` is the last key, after any a mode adds once its sheets are read.
     for r in &mut records {
-        let id = r
-            .metadata
-            .get("sheet_index")
-            .and_then(|v| v.as_u64())
-            .and_then(|i| book.sheets.get(i as usize))
-            .map(|s| s.table_id);
-        crate::shared::put_blocks(&mut r.metadata, id.into_iter().collect());
+        if let Some(map) = r.metadata.as_object_mut() {
+            if let Some(blocks) = map.shift_remove("blocks") {
+                map.insert("blocks".into(), blocks);
+            }
+        }
     }
     let mut added = 0;
     Ok(records
@@ -340,12 +342,14 @@ pub fn chunk_with_options(file_path: &str, opts: &ChunkOptions) -> Result<Vec<Ch
             )))
         }
     };
-    // Same rule as the dispatch arms: ignored, but not unvalidated.
-    if mode == "page_aware" && opts.paragraphs_per_page == 0 {
-        return Err(ChunkError::InvalidArg(
-            "paragraphs_per_page must be greater than 0".to_string(),
-        ));
-    }
+    // Same rules as the dispatch arms.
+    crate::dispatch::check_table_args(
+        mode,
+        opts.window_size,
+        opts.overlap,
+        opts.sentences_per_chunk,
+        opts.paragraphs_per_page,
+    )?;
     let rows_per_chunk = if opts.sentences_per_chunk == 3 {
         1
     } else {

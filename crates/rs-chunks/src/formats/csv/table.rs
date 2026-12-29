@@ -3,9 +3,12 @@
 //! seam of the JSON-first design: built from the bytes here, from a JSON
 //! document by `lower()`.
 
+use std::io::Read;
+
 use csv::{ReaderBuilder, Trim};
 
-use super::common::{decode_to_utf8, detect_delimiter, first_data_line};
+use super::common::{decode_to_utf8, sniff_delimiter};
+use super::tsv_quotes::TsvQuotes;
 
 #[derive(Clone)]
 pub(crate) struct Table {
@@ -25,11 +28,11 @@ impl Table {
         let text = decode_to_utf8(data, encoding)?;
         // A file of nothing but `#` lines is data too (RFC 4180 has no
         // comments): `#ff0000,red` is a colour, and its chunks show it.
-        let first = first_data_line(&text).or_else(|| text.lines().find(|l| !l.trim().is_empty()));
-        let no_data_line = delimiter.is_none() && first.is_none();
+        let sniffed = sniff_delimiter(text.lines().map(Ok::<_, String>))?;
+        let no_data_line = delimiter.is_none() && sniffed.is_none();
         let mut table = Table {
             records: Vec::new(),
-            delimiter: delimiter.unwrap_or(b','),
+            delimiter: delimiter.or(sniffed).unwrap_or(b','),
             encoding: encoding.to_string(),
             no_data_line,
         };
@@ -38,17 +41,18 @@ impl Table {
         if text.trim().is_empty() {
             return Ok(table);
         }
-        if delimiter.is_none() {
-            table.delimiter = first.map(detect_delimiter).unwrap_or(b',');
-        }
         // No `.comment(...)`: RFC 4180 defines no comment convention, so a
         // leading `#` is data (see chunker::parse_csv_to_rows).
+        let input: Box<dyn Read + '_> = match table.delimiter {
+            b'\t' => Box::new(TsvQuotes::new(text.as_bytes())),
+            _ => Box::new(text.as_bytes()),
+        };
         let mut reader = ReaderBuilder::new()
             .delimiter(table.delimiter)
             .trim(Trim::None)
             .flexible(true)
             .has_headers(false)
-            .from_reader(text.as_bytes());
+            .from_reader(input);
         for (i, record) in reader.records().enumerate() {
             let record = record.map_err(|err| {
                 if i == 0 {

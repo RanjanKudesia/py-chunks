@@ -17,6 +17,11 @@ pub(super) struct ParaState {
     pub is_list: bool,
     pub list_level: u8,
     pub has_drawing: bool,
+    /// The open drawing shows something: a picture, a chart, SmartArt or a
+    /// description.
+    pub drawing_shows: bool,
+    /// The paragraph holds a drawing that shows nothing: a bare shape.
+    pub shape: bool,
     pub page_break: bool,
     pub section_break: bool,
     pub rendered_break: bool,
@@ -25,9 +30,15 @@ pub(super) struct ParaState {
     pub image_alt: Option<String>,
     pub image_rid: Option<String>,
     pub images: Vec<(String, Option<String>)>,
+    /// Charts `(r:id, alt)`, the first embedded object's ProgID, and how many
+    /// `<w:drawing>` / `<w:object>` elements the paragraph holds.
+    pub charts: Vec<(String, Option<String>)>,
+    pub object: Option<String>,
+    pub drawings: u32,
     pub pending_alt: Option<String>,
     pub footnote_refs: Vec<String>,
     pub endnote_refs: Vec<String>,
+    pub note_refs: Vec<super::notes::NoteRef>,
     pub num_id: Option<u32>,
     pub in_hyperlink: bool,
     pub hyperlink_rid: String,
@@ -53,6 +64,10 @@ pub(super) struct ParaState {
     pub bookmarks: Vec<String>,
     pub comments: Vec<String>,
     pub control: Option<super::rich::RichControl>,
+    /// The open `<w:ruby>`'s reading, and where its base's spans start.
+    pub revisions: Vec<crate::document::Revision>,
+    pub ruby: String,
+    pub ruby_from: usize,
     /// Page of the paragraph's first content (text or drawing), when seen.
     pub page: Option<u32>,
 }

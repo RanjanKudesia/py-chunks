@@ -16,6 +16,7 @@ use super::common::{
     get_named_table_names_for_sheet, get_ods_named_ranges_for_sheet, open_spreadsheet_from_bytes,
     read_worksheet_range, OdsNamedRange,
 };
+use super::hidden::Hidden;
 use super::page_aware::PrintAreasBySheet;
 use super::table_region::TableInfo;
 
@@ -30,7 +31,12 @@ pub(crate) struct Needs {
     pub print_areas: bool,
 }
 
+/// One grid the modes read: a sheet, or, for a JSON document that holds
+/// several tables of a sheet, one of those tables.
+#[derive(Clone)]
 pub(crate) struct BookSheet {
+    /// The sheet's position in the workbook.
+    pub index: usize,
     pub name: String,
     /// The structured document's id of this sheet's table block: the sheet's
     /// index from a file, the block's own from a JSON document.
@@ -41,26 +47,30 @@ pub(crate) struct BookSheet {
     /// ODS named ranges on this sheet (`.ods` only).
     pub ods_ranges: Result<Vec<OdsNamedRange>, String>,
     pub table_names: Result<Vec<String>, String>,
+    /// `_xlnm.Print_Area`, when the sheet has one.
+    pub print_areas: Option<Vec<(usize, usize, usize, usize)>>,
+    pub hidden: Hidden,
 }
 
 pub(crate) struct Book {
     pub ext: String,
     pub sheets: Vec<BookSheet>,
-    pub print_areas: PrintAreasBySheet,
 }
 
 impl Book {
     pub fn from_bytes(data: &[u8], ext: &str, needs: Needs) -> Result<Book, String> {
         // `page_aware` parsed print areas before opening the workbook.
-        let print_areas = if needs.print_areas {
+        let mut print_areas: PrintAreasBySheet = if needs.print_areas {
             super::page_aware::parse_print_areas_for_workbook(data)?
         } else {
             Default::default()
         };
         let mut workbook = open_spreadsheet_from_bytes(data, ext)?;
+        let mut budget = super::grid::GridBudget::default();
         let names = workbook.sheet_names().to_vec();
+        let mut hidden = super::hidden::read(data, ext, workbook.sheets_metadata()).into_iter();
         let mut archive = if needs.tables {
-            zip::ZipArchive::new(std::io::Cursor::new(data.to_vec())).ok()
+            crate::formats::zip_limits::open_workbook(std::io::Cursor::new(data.to_vec()), "").ok()
         } else {
             None
         };
@@ -72,9 +82,10 @@ impl Book {
             .iter()
             .enumerate()
             .map(|(i, name)| BookSheet {
+                index: i,
                 name: name.clone(),
                 table_id: i,
-                range: read_worksheet_range(&mut workbook, name),
+                range: read_worksheet_range(&mut workbook, name, &mut budget),
                 tables: match (&mut archive, ext == "ods") {
                     (Some(a), false) => {
                         super::table_region::read_named_tables_for_sheet(a, i + 1, name)
@@ -91,12 +102,13 @@ impl Book {
                 } else {
                     Ok(Vec::new())
                 },
+                print_areas: print_areas.remove(&i),
+                hidden: hidden.next().unwrap_or_default(),
             })
             .collect();
         Ok(Book {
             ext: ext.to_string(),
             sheets,
-            print_areas,
         })
     }
 
@@ -104,15 +116,25 @@ impl Book {
         self.sheets.iter().map(|s| s.name.clone()).collect()
     }
 
-    /// The first sheet with this name, as calamine resolves a name.
-    pub fn sheet(&self, name: &str) -> &BookSheet {
-        self.sheets
-            .iter()
-            .find(|s| s.name == name)
-            .expect("selected sheets exist")
+    /// The named sheets in the order given, or every sheet.
+    pub fn select(&self, names: &[String]) -> Result<Vec<&BookSheet>, String> {
+        if names.is_empty() {
+            return Ok(self.sheets.iter().collect());
+        }
+        let mut selected = Vec::new();
+        for name in names {
+            let before = selected.len();
+            selected.extend(self.sheets.iter().filter(|s| &s.name == name));
+            if selected.len() == before {
+                return Err(format!("Sheet '{name}' not found"));
+            }
+        }
+        Ok(selected)
     }
+}
 
-    pub fn range(&self, name: &str) -> Result<&Range<Data>, String> {
-        self.sheet(name).range.as_ref().map_err(Clone::clone)
+impl BookSheet {
+    pub fn range(&self) -> Result<&Range<Data>, String> {
+        self.range.as_ref().map_err(Clone::clone)
     }
 }

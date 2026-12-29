@@ -1,4 +1,5 @@
-use calamine::{Data, Reader};
+use super::grid::{check_ods, check_xls, GridBudget, CFB_MAGIC, MAX_CELLS};
+use calamine::{Data, Reader, XlsOptions};
 use quick_xml::events::Event;
 use quick_xml::name::QName;
 use quick_xml::Reader as XmlReader;
@@ -83,7 +84,8 @@ pub fn supported_spreadsheet_exts_display() -> String {
 /// missing, so calamine recognizes it. Returns `None` when no repair is needed.
 fn repair_ods_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
     use std::io::Write;
-    let mut archive = ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut archive =
+        crate::formats::zip_limits::open_workbook(std::io::Cursor::new(bytes), "").ok()?;
     if archive.by_name("mimetype").is_ok() {
         return None; // Has mimetype — nothing to repair.
     }
@@ -105,7 +107,7 @@ fn repair_ods_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-type Workbook = calamine::Sheets<std::io::Cursor<Vec<u8>>>;
+pub(super) type Workbook = calamine::Sheets<std::io::Cursor<Vec<u8>>>;
 
 pub fn open_spreadsheet(file_path: &str) -> Result<Workbook, String> {
     let bytes = std::fs::read(file_path).map_err(|e| format!("Failed to read spreadsheet: {e}"))?;
@@ -121,9 +123,23 @@ pub fn open_spreadsheet(file_path: &str) -> Result<Workbook, String> {
 /// from content; `.ods` files missing their `mimetype` entry are repaired
 /// in-memory first. calamine can panic on some malformed inputs — caught here.
 pub fn open_spreadsheet_from_bytes(data: &[u8], ext: &str) -> Result<Workbook, String> {
+    // calamine reads the parts itself, each no further than its listed size.
+    crate::formats::zip_limits::check_workbook(data)?;
+    // An `.xls` under another name is read as one too, within the same limits.
+    let is_xls = data.starts_with(CFB_MAGIC) && (check_xls(data)? || ext == "xls");
     let result = catch_calamine_panic({
         let owned = repaired_bytes(data, ext);
         move || {
+            // An encrypted .xlsx or .xlsb is such a container too: not for this reader.
+            if is_xls {
+                // Read whole at open, every sheet's grid included.
+                let mut options = XlsOptions::default();
+                options.max_cells = MAX_CELLS;
+                return calamine::Xls::new_with_options(std::io::Cursor::new(owned), options)
+                    .map(calamine::Sheets::Xls)
+                    .map_err(|e| format!("Failed to open workbook: {}", calamine::Error::Xls(e)));
+            }
+            check_ods(&owned)?;
             calamine::open_workbook_auto_from_rs(std::io::Cursor::new(owned))
                 .map_err(|e| format!("Failed to open workbook: {e}"))
         }
@@ -133,6 +149,9 @@ pub fn open_spreadsheet_from_bytes(data: &[u8], ext: &str) -> Result<Workbook, S
         // Recomputed rather than cloned up front: the repair is pure, and the
         // success path must not pay a full copy of the workbook for a fallback
         // that only ever runs when the open already failed.
+        // Only when no reader was picked: reading again a file refused for its
+        // size would take the memory after all.
+        Ok(Err(generic)) if !generic.ends_with("Cannot detect file format") => Err(generic),
         Ok(Err(generic)) => {
             Err(specific_open_error(&repaired_bytes(data, ext), ext).unwrap_or(generic))
         }
@@ -189,8 +208,9 @@ fn specific_open_error(data: &[u8], ext: &str) -> Option<String> {
 pub fn read_worksheet_range(
     workbook: &mut Workbook,
     sheet_name: &str,
+    budget: &mut GridBudget,
 ) -> Result<calamine::Range<Data>, String> {
-    match catch_calamine_panic(|| workbook.worksheet_range(sheet_name)) {
+    match catch_calamine_panic(|| budget.range(workbook, sheet_name)) {
         Ok(Ok(range)) => Ok(range),
         Ok(Err(e)) => Err(format!("Failed to read sheet '{sheet_name}': {e}")),
         Err(_) => Err(format!(
@@ -210,12 +230,22 @@ pub struct XlsxChunkRecord {
 /// A single line that already exceeds the limit is kept as its own group rather than
 /// being silently truncated.
 pub fn split_content_lines(lines: Vec<String>, max_chunk_chars: usize) -> Vec<Vec<String>> {
+    split_lines_below(lines, max_chunk_chars, 0)
+}
+
+/// [`split_content_lines`] with `reserved` characters of the first group
+/// already taken, by a title.
+pub(crate) fn split_lines_below(
+    lines: Vec<String>,
+    max_chunk_chars: usize,
+    reserved: usize,
+) -> Vec<Vec<String>> {
     if lines.is_empty() {
         return Vec::new();
     }
     let mut parts: Vec<Vec<String>> = Vec::new();
     let mut current: Vec<String> = Vec::new();
-    let mut current_len = 0usize;
+    let mut current_len = reserved;
 
     for line in lines {
         let sep = if current.is_empty() { 0 } else { 1 };
@@ -279,8 +309,11 @@ pub fn cell_to_string(cell: &Data) -> String {
         // Without this they serialised to an empty string, silently dropping whole
         // date columns. `as_datetime()` (calamine `dates` feature) yields a chrono
         // NaiveDateTime whose Display is "YYYY-MM-DD HH:MM:SS".
-        Data::DateTime(dt) => dt
-            .as_datetime()
+        // calamine panics on a number too large to be any date, as a damaged
+        // cell can hold.
+        Data::DateTime(dt) => Some(dt)
+            .filter(|dt| dt.as_f64().abs() < 1e9)
+            .and_then(|dt| dt.as_datetime())
             .map(|d| d.to_string())
             .unwrap_or_else(|| dt.as_f64().to_string()),
         Data::DateTimeIso(s) => s.clone(),
@@ -323,6 +356,75 @@ pub fn detect_header_row(rows: &[&[Data]]) -> Option<usize> {
         return None;
     }
     None
+}
+
+/// How far down a sheet or a delimited file a title can push the table.
+pub(crate) const TITLE_SEARCH_ROWS: usize = 20;
+
+/// The title above a table: rows with exactly one filled cell, followed by a
+/// row with at least two. The table starts at `skip`; a grid with no such row
+/// near its top (a one-column list) has no title.
+#[derive(Default)]
+pub(crate) struct Title {
+    pub skip: usize,
+    pub text: String,
+    /// The sheet rows the text came from.
+    pub rows: Vec<usize>,
+}
+
+impl Title {
+    /// `first_row` is the sheet row of `rows[0]`.
+    pub fn of(rows: &[&[Data]], first_row: usize) -> Title {
+        let mut title = Title::default();
+        for (i, row) in rows.iter().take(TITLE_SEARCH_ROWS + 1).enumerate() {
+            let mut filled = row.iter().filter(|c| !matches!(c, Data::Empty));
+            match (filled.next(), filled.next()) {
+                (None, _) => {}
+                (Some(_), None) => title.rows.push(first_row + i),
+                (Some(_), Some(_)) if title.rows.is_empty() => break,
+                (Some(_), Some(_)) => {
+                    title.skip = i;
+                    let texts: Vec<String> = title
+                        .rows
+                        .iter()
+                        .filter_map(|&r| {
+                            rows[r - first_row]
+                                .iter()
+                                .find(|c| !matches!(c, Data::Empty))
+                        })
+                        .map(cell_to_string)
+                        .collect();
+                    title.text = texts.join("\n");
+                    return title;
+                }
+            }
+        }
+        Title::default()
+    }
+
+    /// What the title takes of the first chunk, its newline included.
+    pub fn reserved(&self) -> usize {
+        match self.text.len() {
+            0 => 0,
+            n => n + 1,
+        }
+    }
+
+    /// Put the title before the first chunk's rows, once. Returns the sheet
+    /// rows that chunk now shows from it.
+    pub fn prefix(&mut self, content: &mut String) -> Vec<usize> {
+        let text = std::mem::take(&mut self.text);
+        if text.is_empty() {
+            return Vec::new();
+        }
+        *content = format!("{text}\n{content}");
+        std::mem::take(&mut self.rows)
+    }
+}
+
+/// [`detect_header_row`] for the table below any [`Title`].
+pub(crate) fn header_below_title(rows: &[&[Data]], skip: usize) -> Option<usize> {
+    detect_header_row(&rows[skip..]).map(|i| i + skip)
 }
 
 /// Excel's own grid limits. A `ref=` attribute or `_xlnm.Print_Area` string is
@@ -624,10 +726,11 @@ pub fn get_named_table_names_for_sheet(
     sheet_index_1based: usize,
     sheet_name: &str,
 ) -> Result<Vec<String>, String> {
-    let mut archive = match ZipArchive::new(std::io::Cursor::new(data.to_vec())) {
-        Ok(a) => a,
-        Err(_) => return Ok(Vec::new()), // Not a ZIP archive (e.g. XLS) — no named tables
-    };
+    let mut archive =
+        match crate::formats::zip_limits::open_workbook(std::io::Cursor::new(data.to_vec()), "") {
+            Ok(a) => a,
+            Err(_) => return Ok(Vec::new()), // Not a ZIP archive (e.g. XLS) — no named tables
+        };
 
     // ODF (.ods) stores named ranges as `table:named-range` in content.xml,
     // attributed to a sheet by the `table:cell-range-address` prefix
@@ -995,6 +1098,33 @@ pub fn stamp_skipped_sheets(chunks: &mut [XlsxChunkRecord], skipped: &[String]) 
     }
 }
 
+/// Mark the chunk just pushed with what is hidden among the rows it shows and
+/// its `col_count` columns from `first_col`.
+pub(super) fn stamp_last(
+    chunks: &mut [XlsxChunkRecord],
+    sheet: &super::book::BookSheet,
+    rows: Vec<usize>,
+    first_col: usize,
+    col_count: usize,
+) {
+    if let Some(chunk) = chunks.last_mut() {
+        let columns = first_col..=first_col + col_count.saturating_sub(1);
+        sheet.hidden.stamp(&mut chunk.metadata, rows, columns);
+    }
+}
+
+/// `chunk_index` counts within a sheet: a further table of the same sheet goes
+/// on from the chunks of the ones before it.
+pub(super) fn continued_index(chunks: &[XlsxChunkRecord], sheet: &super::book::BookSheet) -> usize {
+    chunks
+        .iter()
+        .rev()
+        .take_while(|c| {
+            c.metadata["sheet_index"] == sheet.index && c.metadata["blocks"][0] != sheet.table_id
+        })
+        .count()
+}
+
 pub(crate) fn build_row_chunks(
     book: &super::book::Book,
     rows_per_chunk: usize,
@@ -1002,31 +1132,17 @@ pub(crate) fn build_row_chunks(
     sheet_names: Vec<String>,
     skip_empty_rows: bool,
 ) -> Result<Vec<XlsxChunkRecord>, String> {
-    let workbook_sheet_names = book.sheet_names();
-    let selected_sheets = if sheet_names.is_empty() {
-        workbook_sheet_names.clone()
-    } else {
-        for sheet_name in &sheet_names {
-            if !workbook_sheet_names.iter().any(|name| name == sheet_name) {
-                return Err(format!("Sheet '{sheet_name}' not found"));
-            }
-        }
-        sheet_names
-    };
-
     let mut chunks = Vec::new();
     let mut readable_sheets = 0usize;
     let mut first_sheet_error: Option<String> = None;
     let mut skipped_sheets: Vec<String> = Vec::new();
-    for sheet_name in selected_sheets {
-        let sheet_index = workbook_sheet_names
-            .iter()
-            .position(|name| name == &sheet_name)
-            .unwrap_or(0);
+    for sheet in book.select(&sheet_names)? {
+        let sheet_name = sheet.name.clone();
+        let sheet_index = sheet.index;
 
         // A sheet calamine cannot read (chart sheets, XLM macro sheets) must not
         // take the whole workbook down with it — skip it and keep going.
-        let range = match book.range(&sheet_name) {
+        let range = match sheet.range() {
             Ok(range) => {
                 readable_sheets += 1;
                 range
@@ -1044,17 +1160,21 @@ pub(crate) fn build_row_chunks(
             continue;
         }
 
-        let header_row_index = detect_header_row(&rows);
+        let mut title = Title::of(&rows, base_row_index);
+        let base_col = range.start().map_or(0, |(_, col)| col as usize);
+        let base_row_index = base_row_index + title.skip;
+        let rows = &rows[title.skip..];
+        let header_row_index = detect_header_row(rows);
         let col_count = rows.iter().map(|row| row.len()).max().unwrap_or(0);
         if col_count == 0 {
             continue;
         }
         let start_row_index =
-            data_start_with_header_fallback(&rows, header_row_index, skip_empty_rows);
-        let headers = build_headers(&rows, header_row_index, col_count);
+            data_start_with_header_fallback(rows, header_row_index, skip_empty_rows);
+        let headers = build_headers(rows, header_row_index, col_count);
 
         let mut pending_rows: Vec<(usize, &[Data])> = Vec::new();
-        let mut chunk_index = 0usize;
+        let mut chunk_index = continued_index(&chunks, sheet);
 
         for (row_index, row) in rows.iter().enumerate().skip(start_row_index) {
             if skip_empty_rows && row_is_empty(row) {
@@ -1067,12 +1187,16 @@ pub(crate) fn build_row_chunks(
                     build_chunk_content(&pending_rows, &headers, include_headers, col_count);
                 let first_row_index = pending_rows[0].0;
                 let actual_row_count = pending_rows.len();
+                let mut content = content;
+                let mut shown = title.prefix(&mut content);
+                shown.extend(pending_rows.iter().map(|r| r.0));
                 chunks.push(XlsxChunkRecord {
                     content,
                     content_type: CT_ROW.to_string(),
                     metadata: json!({
                         "sheet_name": sheet_name.clone(),
                         "sheet_index": sheet_index,
+                        "blocks": [sheet.table_id],
                         "row_index": first_row_index,
                         "header_row": headers.clone(),
                         "col_count": col_count,
@@ -1081,6 +1205,7 @@ pub(crate) fn build_row_chunks(
                         "chunk_index": chunk_index,
                     }),
                 });
+                stamp_last(&mut chunks, sheet, shown, base_col, col_count);
                 pending_rows.clear();
                 chunk_index += 1;
             }
@@ -1090,12 +1215,16 @@ pub(crate) fn build_row_chunks(
             let content = build_chunk_content(&pending_rows, &headers, include_headers, col_count);
             let first_row_index = pending_rows[0].0;
             let actual_row_count = pending_rows.len();
+            let mut content = content;
+            let mut shown = title.prefix(&mut content);
+            shown.extend(pending_rows.iter().map(|r| r.0));
             chunks.push(XlsxChunkRecord {
                 content,
                 content_type: CT_ROW.to_string(),
                 metadata: json!({
                     "sheet_name": sheet_name.clone(),
                     "sheet_index": sheet_index,
+                    "blocks": [sheet.table_id],
                     "row_index": first_row_index,
                     "header_row": headers.clone(),
                     "col_count": col_count,
@@ -1104,6 +1233,7 @@ pub(crate) fn build_row_chunks(
                     "chunk_index": chunk_index,
                 }),
             });
+            stamp_last(&mut chunks, sheet, shown, base_col, col_count);
         }
     }
     // Every selected sheet failed to read: this is not an empty workbook,
@@ -1174,5 +1304,19 @@ mod cell_rendering_tests {
         assert_eq!(cell_to_string(&Data::Error(CellErrorType::Div0)), "#DIV/0!");
         assert_eq!(cell_to_string(&Data::Error(CellErrorType::Ref)), "#REF!");
         assert_ne!(cell_to_string(&Data::Error(CellErrorType::NA)), "");
+    }
+}
+
+#[cfg(test)]
+mod date_tests {
+    use calamine::{Data, ExcelDateTime, ExcelDateTimeType};
+
+    #[test]
+    fn a_number_too_large_to_be_a_date_is_written_as_a_number() {
+        let date = ExcelDateTime::new(1e300, ExcelDateTimeType::DateTime, false);
+        assert_eq!(
+            super::cell_to_string(&Data::DateTime(date)),
+            1e300.to_string()
+        );
     }
 }

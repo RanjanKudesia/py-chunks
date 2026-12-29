@@ -4,7 +4,7 @@ fn escape_md_cell(s: &str) -> String {
     s.replace('|', "\\|").replace(['\n', '\r'], " ")
 }
 
-fn render_sheet_markdown(sheet_name: &str, rows: &[Vec<String>], has_header: bool) -> String {
+fn render_sheet_markdown(sheet_name: &str, title: &str, rows: &[Vec<String>]) -> String {
     if rows.is_empty() {
         return String::new();
     }
@@ -14,6 +14,10 @@ fn render_sheet_markdown(sheet_name: &str, rows: &[Vec<String>], has_header: boo
     }
 
     let mut out = format!("## {}\n\n", sheet_name);
+    if !title.is_empty() {
+        out.push_str(title);
+        out.push_str("\n\n");
+    }
     out.push('|');
     for col in 0..max_cols {
         let cell = rows[0].get(col).map(String::as_str).unwrap_or("");
@@ -23,16 +27,13 @@ fn render_sheet_markdown(sheet_name: &str, rows: &[Vec<String>], has_header: boo
     }
     out.push('\n');
 
-    if has_header && rows.len() > 1 {
-        out.push('|');
-        for _ in 0..max_cols {
-            out.push_str(" --- |");
-        }
-        out.push('\n');
+    out.push('|');
+    for _ in 0..max_cols {
+        out.push_str(" --- |");
     }
+    out.push('\n');
 
-    let data_start = if has_header { 1 } else { 0 };
-    for row in rows.iter().skip(data_start) {
+    for row in rows.iter().skip(1) {
         out.push('|');
         for col in 0..max_cols {
             let cell = row.get(col).map(String::as_str).unwrap_or("");
@@ -55,16 +56,16 @@ pub(super) fn to_markdown(data: &[u8], ext: &str) -> Result<String, String> {
 }
 
 pub(super) fn markdown_from_book(book: &super::book::Book) -> Result<String, String> {
-    use super::common::{detect_header_row, row_is_empty_public};
-    let sheet_names = book.sheet_names();
+    use super::common::{detect_header_row, row_is_empty_public, Title};
     let mut parts: Vec<String> = Vec::new();
 
     let mut readable_sheets = 0usize;
     let mut first_sheet_error: Option<String> = None;
-    for sheet_name in &sheet_names {
+    for sheet in &book.sheets {
+        let sheet_name = &sheet.name;
         // A sheet calamine cannot read (chart sheets, XLM macro sheets) must not
         // take the whole workbook down with it — skip it and keep going.
-        let range = match book.range(sheet_name) {
+        let range = match sheet.range() {
             Ok(range) => {
                 readable_sheets += 1;
                 range
@@ -94,8 +95,10 @@ pub(super) fn markdown_from_book(book: &super::book::Book) -> Result<String, Str
                     .collect()
             })
             .collect();
-        let header_idx = detect_header_row(&raw_rows);
-        let has_header = header_idx.map_or(raw_rows.len() > 1, |_| true);
+        let title = Title::of(&raw_rows, 0);
+        let string_rows = string_rows[title.skip..].to_vec();
+        let raw_rows = &raw_rows[title.skip..];
+        let header_idx = detect_header_row(raw_rows);
         let ordered_rows: Vec<Vec<String>> = if let Some(h) = header_idx {
             let mut r = vec![string_rows[h].clone()];
             r.extend(string_rows[h + 1..].iter().cloned());
@@ -103,7 +106,7 @@ pub(super) fn markdown_from_book(book: &super::book::Book) -> Result<String, Str
         } else {
             string_rows
         };
-        let rendered = render_sheet_markdown(sheet_name, &ordered_rows, has_header);
+        let rendered = render_sheet_markdown(sheet_name, &title.text, &ordered_rows);
         if !rendered.is_empty() {
             parts.push(rendered);
         }
@@ -123,7 +126,7 @@ pub(super) fn to_markdown_with_images(
     data: &[u8],
     ext: &str,
 ) -> Result<crate::chunk::MarkdownWithImages, String> {
-    use super::common::{detect_header_row, row_is_empty_public};
+    use super::common::{detect_header_row, row_is_empty_public, Title};
     let book = super::book::Book::from_bytes(data, ext, Default::default())?;
     let sheet_names = book.sheet_names();
 
@@ -142,10 +145,11 @@ pub(super) fn to_markdown_with_images(
     let mut parts: Vec<String> = Vec::new();
     let mut readable_sheets = 0usize;
     let mut first_sheet_error: Option<String> = None;
-    for (sheet_idx, sheet_name) in sheet_names.iter().enumerate() {
+    for sheet in &book.sheets {
+        let (sheet_idx, sheet_name) = (sheet.index, &sheet.name);
         // A sheet calamine cannot read (chart sheets, XLM macro sheets) must not
         // take the whole workbook down with it — skip it and keep going.
-        let range = match book.range(sheet_name) {
+        let range = match sheet.range() {
             Ok(range) => {
                 readable_sheets += 1;
                 range
@@ -184,8 +188,10 @@ pub(super) fn to_markdown_with_images(
                     .collect()
             })
             .collect();
-        let header_idx = detect_header_row(&raw_rows);
-        let has_header = header_idx.map_or(raw_rows.len() > 1, |_| true);
+        let title = Title::of(&raw_rows, 0);
+        let string_rows = string_rows[title.skip..].to_vec();
+        let raw_rows = &raw_rows[title.skip..];
+        let header_idx = detect_header_row(raw_rows);
         let ordered_rows: Vec<Vec<String>> = if let Some(h) = header_idx {
             let mut r = vec![string_rows[h].clone()];
             r.extend(string_rows[h + 1..].iter().cloned());
@@ -193,7 +199,7 @@ pub(super) fn to_markdown_with_images(
         } else {
             string_rows
         };
-        let rendered = render_sheet_markdown(sheet_name, &ordered_rows, has_header);
+        let rendered = render_sheet_markdown(sheet_name, &title.text, &ordered_rows);
         if rendered.is_empty() {
             continue;
         }

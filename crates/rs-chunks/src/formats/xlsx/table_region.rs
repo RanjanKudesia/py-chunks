@@ -8,8 +8,9 @@ use serde_json::json;
 use zip::ZipArchive;
 
 use super::common::{
-    cell_to_string, detect_contiguous_regions, detect_header_row, parse_range_ref,
-    row_is_empty_public, serialize_row_kv, serialize_row_values_public, XlsxChunkRecord, CT_TABLE,
+    cell_to_string, detect_contiguous_regions, header_below_title, parse_range_ref,
+    row_is_empty_public, serialize_row_kv, serialize_row_values_public, stamp_last, Title,
+    XlsxChunkRecord, CT_TABLE,
 };
 
 #[derive(Debug, Clone)]
@@ -192,6 +193,7 @@ fn serialize_table_row(values: &[Data], headers: &[String], include_headers: boo
 fn split_lines_by_max_chars(
     lines: &[(usize, String)],
     max_chunk_chars: usize,
+    reserved: usize,
 ) -> Vec<Vec<(usize, String)>> {
     if lines.is_empty() {
         return Vec::new();
@@ -199,7 +201,7 @@ fn split_lines_by_max_chars(
 
     let mut parts: Vec<Vec<(usize, String)>> = Vec::new();
     let mut current: Vec<(usize, String)> = Vec::new();
-    let mut current_len = 0usize;
+    let mut current_len = reserved;
 
     for (row_index, line) in lines {
         let line_len = line.len();
@@ -333,31 +335,17 @@ pub fn build_table_chunks(
         return Err("max_chunk_chars must be > 0".to_string());
     }
 
-    let workbook_sheet_names = book.sheet_names();
-    let selected_sheets = if sheet_names.is_empty() {
-        workbook_sheet_names.clone()
-    } else {
-        for sheet_name in &sheet_names {
-            if !workbook_sheet_names.iter().any(|name| name == sheet_name) {
-                return Err(format!("Sheet '{sheet_name}' not found"));
-            }
-        }
-        sheet_names
-    };
-
     let mut chunks = Vec::new();
     let mut readable_sheets = 0usize;
     let mut first_sheet_error: Option<String> = None;
     let mut skipped_sheets: Vec<String> = Vec::new();
-    for sheet_name in selected_sheets {
-        let sheet_index = workbook_sheet_names
-            .iter()
-            .position(|name| name == &sheet_name)
-            .unwrap_or(0);
+    for sheet in book.select(&sheet_names)? {
+        let sheet_name = sheet.name.clone();
+        let sheet_index = sheet.index;
 
         // A sheet calamine cannot read (chart sheets, XLM macro sheets) must not
         // take the whole workbook down with it — skip it and keep going.
-        let range = match book.range(&sheet_name) {
+        let range = match sheet.range() {
             Ok(range) => {
                 readable_sheets += 1;
                 range
@@ -374,9 +362,16 @@ pub fn build_table_chunks(
             continue;
         }
 
-        let mut tables = book.sheet(&sheet_name).tables.clone()?;
+        let mut title = Title::of(&rows, base_row_index);
+        let mut tables = sheet.tables.clone()?;
         if tables.is_empty() {
-            tables = build_heuristic_tables(&rows, base_row_index);
+            tables = build_heuristic_tables(&rows[title.skip..], base_row_index + title.skip);
+        } else if tables
+            .iter()
+            .any(|t| t.start_row < base_row_index + title.skip)
+        {
+            // A declared table holds those rows itself.
+            title = Title::default();
         }
         // `read_named_tables_for_sheet` reads OOXML *table parts*, which ODS
         // does not have — its named ranges live in `content.xml`. So `table`
@@ -390,10 +385,10 @@ pub fn build_table_chunks(
         // is an arbitrary label over arbitrary cells, so emitting one chunk per
         // range would drop every cell outside a range from `table` mode.
         if book.ext == "ods" {
-            apply_ods_names(&mut tables, &book.sheet(&sheet_name).ods_ranges.clone()?);
+            apply_ods_names(&mut tables, &sheet.ods_ranges.clone()?);
         }
 
-        let mut chunk_index = 0usize;
+        let mut chunk_index = super::common::continued_index(&chunks, sheet);
         for mut table in tables {
             if table.start_col > table.end_col || table.start_row > table.end_row {
                 continue;
@@ -402,6 +397,8 @@ pub fn build_table_chunks(
             let col_count = table.end_col - table.start_col + 1;
 
             let mut header_row_abs = table.start_row;
+            // Below the header, or, with no header, every row of the region.
+            let mut data_start_row = table.start_row + 1;
             if table.declares_header {
                 if table.headers.is_empty() {
                     let header_local = table.start_row.saturating_sub(base_row_index);
@@ -427,10 +424,18 @@ pub fn build_table_chunks(
                     .collect();
                 let region_row_refs: Vec<&[Data]> =
                     region_rows_owned.iter().map(|r| r.as_slice()).collect();
-                let header_rel = detect_header_row(&region_row_refs);
-                if let Some(rel) = header_rel {
-                    header_row_abs = table.start_row + rel;
+                // A caption sits directly on top of its region.
+                let caption = Title::of(&region_row_refs, table.start_row);
+                if !caption.text.is_empty() {
+                    if !title.text.is_empty() {
+                        title.text.push('\n');
+                    }
+                    title.text.push_str(&caption.text);
+                    title.rows.extend(&caption.rows);
                 }
+                let header_rel = header_below_title(&region_row_refs, caption.skip);
+                header_row_abs = table.start_row + header_rel.unwrap_or(caption.skip);
+                data_start_row = header_rel.map_or(header_row_abs, |rel| table.start_row + rel + 1);
 
                 let header_cells = header_rel
                     .and_then(|rel| region_rows_owned.get(rel))
@@ -447,12 +452,6 @@ pub fn build_table_chunks(
             if table.headers.len() > col_count {
                 table.headers.truncate(col_count);
             }
-
-            let data_start_row = if table.declares_header {
-                table.start_row + 1
-            } else {
-                header_row_abs + 1
-            };
 
             let mut row_lines: Vec<(usize, String)> = Vec::new();
             // `data_start_row > end_row` means the header consumed the region;
@@ -490,17 +489,20 @@ pub fn build_table_chunks(
                 continue;
             }
 
-            let split_parts = split_lines_by_max_chars(&row_lines, max_chunk_chars);
+            let split_parts =
+                split_lines_by_max_chars(&row_lines, max_chunk_chars, title.reserved());
             let is_split = split_parts.len() > 1;
             for (split_part, part_rows) in split_parts.into_iter().enumerate() {
                 if part_rows.is_empty() {
                     continue;
                 }
-                let content = part_rows
+                let mut content = part_rows
                     .iter()
                     .map(|(_, line)| line.as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
+                let mut shown = title.prefix(&mut content);
+                shown.extend(part_rows.iter().map(|(row, _)| *row));
                 let row_count = part_rows.len();
                 let part_start_row = part_rows
                     .first()
@@ -514,6 +516,7 @@ pub fn build_table_chunks(
                     metadata: json!({
                         "sheet_name": sheet_name,
                         "sheet_index": sheet_index,
+                        "blocks": [sheet.table_id],
                         "table_name": table.name,
                         "is_named_table": table.is_named_table,
                         "header_row": table.headers,
@@ -528,6 +531,7 @@ pub fn build_table_chunks(
                         "split_part": if is_split { Some(split_part) } else { None::<usize> },
                     }),
                 });
+                stamp_last(&mut chunks, sheet, shown, table.start_col, col_count);
                 chunk_index += 1;
             }
         }

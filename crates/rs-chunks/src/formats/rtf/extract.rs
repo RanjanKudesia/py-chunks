@@ -38,6 +38,8 @@ struct GroupState {
     symbol_font: bool,
     /// Character formatting in force (`\b`, `\i`).
     fmt: Fmt,
+    /// Tracked deleted text (`\deleted`): not part of the document.
+    deleted: bool,
     /// Inside the ANSI half of a `\upr` (unicode-pair) — hard-skip until `\ud`.
     in_upr: bool,
     /// Inside `\info` — a hard skip that `\ud` must not override.
@@ -67,12 +69,49 @@ struct Ctx {
     heading_level: Option<u8>,
     uc_pending: i32,
     pending_surrogate: Option<u16>,
+    /// The footnote group being read, if any.
+    note: Option<Note>,
+    /// Note definitions, in order of reference, and how many of each kind.
+    notes: Vec<String>,
+    note_counts: [usize; 2],
     /// A table row is open, i.e. its leading `|` has been written.
     row_open: bool,
     /// Cells seen in the row being built — the column count for the delimiter.
     row_cells: usize,
     /// Rows emitted in the current table; 0 means the next row is the header.
     table_rows: usize,
+}
+
+/// An open `\footnote` group, and the body state set aside while its text is
+/// read into an output of its own.
+struct Note {
+    depth: usize,
+    end: bool,
+    body: Out,
+    listtext: String,
+    heading_level: Option<u8>,
+    row: (bool, usize, usize),
+}
+
+/// Put the mark of the note that just closed, `[^1]` or `[^e1]`, where its
+/// group stood, and keep its text for the end.
+fn end_note(ctx: &mut Ctx) {
+    let Some(n) = ctx.note.take() else {
+        return;
+    };
+    let text = std::mem::replace(&mut ctx.out, n.body).finish();
+    ctx.listtext = n.listtext;
+    ctx.heading_level = n.heading_level;
+    (ctx.row_open, ctx.row_cells, ctx.table_rows) = n.row;
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return;
+    }
+    let count = &mut ctx.note_counts[usize::from(n.end)];
+    *count += 1;
+    let label = format!("[^{}{count}]", if n.end { "e" } else { "" });
+    ctx.notes.push(format!("{label}: {text}"));
+    ctx.out.push_mark(&label);
 }
 
 impl Ctx {
@@ -102,6 +141,7 @@ pub fn extract(bytes: &[u8]) -> RtfDoc {
         encoding: default_enc,
         symbol_font: false,
         fmt: Fmt::NONE,
+        deleted: false,
         in_upr: false,
         in_info: false,
         in_listtext: false,
@@ -113,6 +153,9 @@ pub fn extract(bytes: &[u8]) -> RtfDoc {
         listtext: String::new(),
         fldinst: String::new(),
         pending_link: None,
+        note: None,
+        notes: Vec::new(),
+        note_counts: [0; 2],
         fonts: fonts::parse(bytes, default_enc),
         heading_styles: styles::parse(bytes, default_enc),
         heading_level: None,
@@ -131,22 +174,30 @@ pub fn extract(bytes: &[u8]) -> RtfDoc {
     while i < n {
         match bytes[i] {
             b'{' => {
+                // A group boundary ends the fallback run after a `\uN`.
+                ctx.uc_pending = 0;
                 let top = stack.last().unwrap().clone();
                 flush_raw_at_boundary(&mut raw, &top, &mut ctx);
                 stack.push(top);
                 i += 1;
             }
             b'}' => {
+                ctx.uc_pending = 0;
                 let top = stack.last().unwrap().clone();
                 flush_raw_at_boundary(&mut raw, &top, &mut ctx);
                 if top.in_listtext {
                     end_listtext(&mut ctx);
                 }
-                if top.in_fldinst {
+                // The instruction may be split over inner groups, so it is
+                // read when the outermost one closes.
+                if top.in_fldinst && !stack.iter().rev().nth(1).is_some_and(|p| p.in_fldinst) {
                     end_fldinst(&mut ctx);
                 }
                 if let Some(url) = &top.link {
                     ctx.out.close_link(url);
+                }
+                if ctx.note.as_ref().is_some_and(|n| n.depth == stack.len()) {
+                    end_note(&mut ctx);
                 }
                 if stack.len() > 1 {
                     stack.pop();
@@ -159,9 +210,7 @@ pub fn extract(bytes: &[u8]) -> RtfDoc {
                 }
                 let next = bytes[i + 1];
                 if next.is_ascii_alphabetic() {
-                    let (word, num, consumed) = read_control_word(bytes, i);
-                    handle_control_word(word, num, &mut stack, &mut raw, &mut ctx);
-                    i = consumed;
+                    let (word, num, mut consumed) = read_control_word(bytes, i);
                     // `\binN` is followed by exactly N *raw* bytes (RTF spec,
                     // "Pictures"). They are not text and — the part that
                     // matters — they are not RTF either: a `{` or `}` among
@@ -171,8 +220,14 @@ pub fn extract(bytes: &[u8]) -> RtfDoc {
                     // every paragraph after the image.
                     if word == b"bin" {
                         let count = num.unwrap_or(0).max(0) as usize;
-                        i = i.saturating_add(count).min(n);
+                        consumed = consumed.saturating_add(count).min(n);
                     }
+                    if ctx.uc_pending > 0 {
+                        ctx.uc_pending -= 1; // a control word is one fallback character
+                    } else {
+                        handle_control_word(word, num, &mut stack, &mut raw, &mut ctx);
+                    }
+                    i = consumed;
                 } else if next == b'\'' && i + 4 <= n {
                     if let Some(byte) = read_hex_byte(&bytes[i + 2..i + 4]) {
                         if ctx.uc_pending > 0 {
@@ -183,7 +238,11 @@ pub fn extract(bytes: &[u8]) -> RtfDoc {
                     }
                     i += 4;
                 } else {
-                    handle_control_symbol(next, &mut stack, &mut raw, &mut ctx);
+                    if ctx.uc_pending > 0 {
+                        ctx.uc_pending -= 1; // and so is a control symbol
+                    } else if next != b'*' || opens_group(&bytes[..i]) {
+                        handle_control_symbol(next, &mut stack, &mut raw, &mut ctx);
+                    }
                     i += 2;
                 }
             }
@@ -202,7 +261,12 @@ pub fn extract(bytes: &[u8]) -> RtfDoc {
     }
     let top = stack.last().unwrap().clone();
     flush_raw(&mut raw, &top, &mut ctx);
+    end_note(&mut ctx);
     doc.text = ctx.out.finish();
+    if !ctx.notes.is_empty() {
+        doc.text.push_str("\n\n");
+        doc.text.push_str(&ctx.notes.join("\n"));
+    }
     doc
 }
 
@@ -288,24 +352,60 @@ fn flush_raw_at_boundary(raw: &mut Vec<u8>, top: &GroupState, ctx: &mut Ctx) {
 
 /// Whether text in this group reaches a sink at all.
 fn writable(top: &GroupState) -> bool {
-    !top.skip || top.in_listtext || top.in_fldinst
+    !top.deleted && (!top.skip || top.in_listtext || top.in_fldinst)
 }
 
-/// Close a `\listtext` group: its glyph becomes a markdown marker.
 /// Close a `\fldinst`. `HYPERLINK "target"` yields a link target; any other
 /// field type (PAGE, TOC, REF, …) yields nothing and stays invisible.
 fn end_fldinst(ctx: &mut Ctx) {
     let inst = std::mem::take(&mut ctx.fldinst);
-    let Some(rest) = inst.trim().strip_prefix("HYPERLINK") else {
-        return;
-    };
-    // Switches may follow (`\l "anchor"`); the target is the first quoted run.
-    let url = rest.trim().trim_matches('"').trim();
-    if !url.is_empty() && !url.starts_with('\\') {
-        ctx.pending_link = Some(url.to_string());
+    if let Some(args) = inst.trim().strip_prefix("HYPERLINK") {
+        ctx.pending_link = hyperlink_target(args);
     }
 }
 
+/// The first argument of a `HYPERLINK` instruction, with the `\l` anchor
+/// appended. Other switches and their arguments are not part of the target. An
+/// anchor alone points inside this document and makes no link.
+fn hyperlink_target(args: &str) -> Option<String> {
+    let (mut url, mut anchor, mut switch) = (None, None, None);
+    let mut rest = args.trim_start();
+    while !rest.is_empty() {
+        let mut chars = rest.chars();
+        if let (Some('\\'), Some(c)) = (chars.next(), chars.next()) {
+            if c.is_ascii_alphabetic() {
+                switch = Some(c);
+                rest = chars.as_str().trim_start();
+                continue;
+            }
+        }
+        let (arg, tail) = match rest.strip_prefix('"') {
+            Some(q) => q.split_once('"').unwrap_or((q, "")),
+            None => rest.split_once(char::is_whitespace).unwrap_or((rest, "")),
+        };
+        match switch.take() {
+            Some('l') => anchor = Some(arg),
+            Some('o' | 't') => {}
+            _ => url = url.or(Some(arg)),
+        }
+        rest = tail.trim_start();
+    }
+    let url = url.filter(|u| !u.is_empty())?;
+    // Field syntax writes `\` for one backslash; a writer that did not escape
+    // leaves an odd run somewhere and is taken as written.
+    let escaped = url.split(|c| c != '\\').all(|run| run.len() % 2 == 0);
+    let url = if escaped {
+        url.replace(r"\\", r"\")
+    } else {
+        url.to_string()
+    };
+    Some(match anchor {
+        Some(a) => format!("{url}#{a}"),
+        None => url,
+    })
+}
+
+/// Close a `\listtext` group: its glyph becomes a markdown marker.
 fn end_listtext(ctx: &mut Ctx) {
     let marker = marker_for(&ctx.listtext);
     ctx.listtext.clear();
@@ -313,6 +413,12 @@ fn end_listtext(ctx: &mut Ctx) {
     if !ctx.out.has_line_prefix() {
         ctx.out.set_line_prefix(marker);
     }
+}
+
+/// Whether a `\*` here is the first thing in its group. Anywhere else it marks
+/// no destination, and skipping would drop the rest of the enclosing group.
+fn opens_group(before: &[u8]) -> bool {
+    before.iter().rev().find(|b| !matches!(b, b'\r' | b'\n')) == Some(&b'{')
 }
 
 fn handle_control_symbol(next: u8, stack: &mut [GroupState], raw: &mut Vec<u8>, ctx: &mut Ctx) {
@@ -346,8 +452,13 @@ fn push_literal(raw: &mut Vec<u8>, top: &GroupState, ctx: &mut Ctx, ch: char) {
     // Same rule: this literal is itself intervening content, so any half-pair
     // still being held is now unpairable and must be dropped, not carried.
     ctx.pending_surrogate = None;
+    if top.deleted {
+        return;
+    }
     if top.in_listtext {
         ctx.listtext.push(ch);
+    } else if top.in_fldinst {
+        ctx.fldinst.push(ch);
     } else if !top.skip {
         let fmt = ctx.fmt(top);
         ctx.out.push_char(ch, fmt);
@@ -393,6 +504,23 @@ fn handle_control_word(
         | b"footerf" => {
             stack[top_idx].skip = true;
         }
+        b"footnote" if !top.skip && ctx.note.is_none() => {
+            flush_raw(raw, &top, ctx);
+            ctx.note = Some(Note {
+                depth: stack.len(),
+                end: false,
+                body: std::mem::take(&mut ctx.out),
+                listtext: std::mem::take(&mut ctx.listtext),
+                heading_level: ctx.heading_level.take(),
+                row: (ctx.row_open, ctx.row_cells, ctx.table_rows),
+            });
+            (ctx.row_open, ctx.row_cells, ctx.table_rows) = (false, 0, 0);
+        }
+        b"ftnalt" => {
+            if let Some(n) = &mut ctx.note {
+                n.end = true;
+            }
+        }
         b"info" => {
             // Skip the entire \info group. Title and author are recovered by the
             // pre-scan in `meta.rs`; capturing them here fights the tokenizer's
@@ -405,6 +533,8 @@ fn handle_control_word(
             stack[top_idx].skip = true;
             stack[top_idx].in_listtext = true;
         }
+        // A target whose field had no result is not this field's.
+        b"field" => ctx.pending_link = None,
         // The target lives ONLY in `\fldinst`, so capture it instead of
         // skipping the group: `[text](url)` was losing every url because
         // `\fldinst` sat in the blanket skip-destination list.
@@ -413,7 +543,7 @@ fn handle_control_word(
             stack[top_idx].in_fldinst = true;
         }
         b"fldrslt" if !top.skip => {
-            if let Some(url) = ctx.pending_link.take() {
+            if let Some(url) = ctx.pending_link.take().filter(|_| !top.deleted) {
                 flush_raw(raw, &top, ctx);
                 stack[top_idx].link = Some(url);
                 ctx.out.open_link();
@@ -472,7 +602,13 @@ fn handle_control_word(
         b"plain" => {
             flush_raw(raw, &top, ctx);
             stack[top_idx].fmt = Fmt::NONE;
+            stack[top_idx].deleted = false;
         }
+        b"deleted" => {
+            flush_raw(raw, &top, ctx);
+            stack[top_idx].deleted = num != Some(0);
+        }
+        b"line" | b"softline" | b"tab" | b"bullet" if top.deleted => {}
         // ── Paragraph style ──
         b"pard" if !top.skip => set_heading(ctx, None),
         b"s" => {
@@ -484,7 +620,12 @@ fn handle_control_word(
         // ── Structure → text ──
         b"par" | b"line" | b"sect" | b"page" | b"softline" => {
             flush_raw(raw, &top, ctx);
-            if !top.skip {
+            // A line break inside a heading is a space: a heading is one line.
+            if matches!(word, b"line" | b"softline") && ctx.heading_level.is_some() {
+                if !top.skip {
+                    ctx.out.push_text(" ", Fmt::NONE);
+                }
+            } else if !top.skip {
                 // A `\par` outside a row ends the table, so a second table
                 // gets its own header. A `\par` *inside* a cell leaves
                 // `row_open` set, so a multi-paragraph cell does not.
@@ -587,7 +728,7 @@ fn requeue_heading(ctx: &mut Ctx) {
 }
 
 fn push_unicode(v: i32, top: &GroupState, ctx: &mut Ctx) {
-    if top.skip && !top.in_listtext {
+    if top.deleted || top.skip && !top.in_listtext {
         return;
     }
     let code = if v < 0 { (v + 65536) as u32 } else { v as u32 };

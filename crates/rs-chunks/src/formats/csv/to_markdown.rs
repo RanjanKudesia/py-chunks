@@ -33,7 +33,8 @@ pub(crate) fn markdown_from_table(table: super::table::Table) -> String {
     if table.no_data_line {
         return String::new();
     }
-    let mut records = table.records.into_iter();
+    let (title, skip) = super::chunker::split_title(&table.records);
+    let mut records = table.records.into_iter().skip(skip);
     let Some(header_record) = records.next() else {
         return String::new();
     };
@@ -73,7 +74,12 @@ pub(crate) fn markdown_from_table(table: super::table::Table) -> String {
         return String::new();
     }
 
-    let escape = |s: &str| s.replace('|', "\\|");
+    // A line break inside a cell would end the table row.
+    let escape = |s: &str| {
+        s.replace('|', "\\|")
+            .replace("\r\n", " ")
+            .replace(['\n', '\r'], " ")
+    };
 
     let header_line = format!(
         "| {} |",
@@ -97,5 +103,9 @@ pub(crate) fn markdown_from_table(table: super::table::Table) -> String {
         lines.push(cell_line);
     }
 
-    lines.join("\n")
+    if title.is_empty() {
+        lines.join("\n")
+    } else {
+        format!("{title}\n\n{}", lines.join("\n"))
+    }
 }

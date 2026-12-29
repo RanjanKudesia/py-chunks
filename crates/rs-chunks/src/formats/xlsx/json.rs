@@ -19,7 +19,7 @@ use crate::document::{
 };
 
 use super::book::{Book, Needs};
-use super::common::{cell_to_string, detect_header_row};
+use super::common::{cell_to_string, header_below_title, Title};
 use super::page_aware::range_ref_from_indices;
 
 pub(crate) fn document_from_bytes(data: &[u8], ext: &str) -> Result<Document, String> {
@@ -37,12 +37,12 @@ pub(crate) fn document_from_bytes(data: &[u8], ext: &str) -> Result<Document, St
     let images = super::images::collect_spreadsheet_images(data, ext, &names, &mut image_out);
     let metadata = match ext {
         "xlsx" | "xlsm" | "xlsb" | "xltx" | "xltm" => {
-            zip::ZipArchive::new(std::io::Cursor::new(data))
+            crate::formats::zip_limits::open_workbook(std::io::Cursor::new(data), "")
                 .map(|mut a| crate::formats::opc_props::read(&mut a))
                 .unwrap_or_default()
         }
-        // ponytail: .ods (meta.xml) and .xls (SummaryInformation) properties are a follow-up.
-        _ => Default::default(),
+        "ods" => crate::formats::odf::container::properties(data),
+        _ => crate::formats::ole_props::read(data),
     };
 
     let mut blocks = Vec::new();
@@ -56,7 +56,7 @@ pub(crate) fn document_from_bytes(data: &[u8], ext: &str) -> Result<Document, St
         if let Ok(range) = &s.range {
             if let (Some((r0, c0)), Some((r1, c1))) = (range.start(), range.end()) {
                 let rows: Vec<&[Data]> = range.rows().collect();
-                let header = detect_header_row(&rows);
+                let header = header_below_title(&rows, Title::of(&rows, 0).skip);
                 let rows = rows
                     .iter()
                     .enumerate()
@@ -66,6 +66,7 @@ pub(crate) fn document_from_bytes(data: &[u8], ext: &str) -> Result<Document, St
                             .rposition(|c| !matches!(c, Data::Empty))
                             .map_or(0, |p| p + 1);
                         Row {
+                            before: 0,
                             cells: cells[..used].iter().map(cell).collect(),
                             header: header == Some(r),
                         }
@@ -85,6 +86,9 @@ pub(crate) fn document_from_bytes(data: &[u8], ext: &str) -> Result<Document, St
         }
         sheets.push(Sheet {
             name: s.name.clone(),
+            hidden: s.hidden.sheet.clone(),
+            hidden_rows: s.hidden.row_names(),
+            hidden_columns: s.hidden.column_names(),
             error: s.range.as_ref().err().cloned(),
             tables: s
                 .tables
@@ -121,9 +125,9 @@ pub(crate) fn document_from_bytes(data: &[u8], ext: &str) -> Result<Document, St
                         .collect()
                 })
                 .unwrap_or_default(),
-            print_areas: book
+            print_areas: s
                 .print_areas
-                .get(&i)
+                .as_ref()
                 .map(|a| {
                     a.iter()
                         .map(|&(r0, c0, r1, c1)| range_ref_from_indices(r0, c0, r1, c1))

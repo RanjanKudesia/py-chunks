@@ -1,5 +1,8 @@
-use encoding_rs::Encoding;
+use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use serde_json::Value;
+
+use crate::formats::xlsx::common::TITLE_SEARCH_ROWS;
+use crate::text_encoding::{decode_text, sniffs_utf16};
 use std::fs;
 
 pub const CT_ROW_GROUP: &str = "row_group";
@@ -20,66 +23,67 @@ fn strip_bom(bytes: &[u8]) -> &[u8] {
     }
 }
 
-fn encoding_for_label(label: &str) -> Result<&'static Encoding, String> {
-    Encoding::for_label(label.as_bytes()).ok_or_else(|| format!("Unsupported encoding: {label}"))
+/// An encoding name a CSV/TSV caller may pass, resolved in one place for the
+/// batch and streaming readers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CsvEncoding {
+    Auto,
+    Utf8,
+    Utf8Bom,
+    Latin1,
+    Windows1252,
+    Cp037,
+    Cp500,
 }
 
-fn decode_bytes(bytes: &[u8], encoding: &str) -> Result<String, String> {
-    match encoding.to_ascii_lowercase().as_str() {
+impl CsvEncoding {
+    pub(super) fn parse(label: &str) -> Result<Self, String> {
+        Ok(match label.to_ascii_lowercase().as_str() {
+            "auto" => Self::Auto,
+            "utf-8" => Self::Utf8,
+            "utf-8-bom" => Self::Utf8Bom,
+            "latin-1" => Self::Latin1,
+            "windows-1252" => Self::Windows1252,
+            "cp037" => Self::Cp037,
+            "cp500" => Self::Cp500,
+            other => return Err(format!("Unsupported encoding: {other}")),
+        })
+    }
+}
+
+/// A whole file's bytes as text.
+pub(super) fn decode_to_utf8(bytes: &[u8], encoding: &str) -> Result<String, String> {
+    let strict = |codec: &'static Encoding, bytes: &[u8], name: &str| {
+        let (decoded, _, had_errors) = codec.decode(bytes);
+        if had_errors {
+            return Err(format!(
+                "Failed to decode CSV bytes as {name} without replacement"
+            ));
+        }
+        Ok(decoded.into_owned())
+    };
+    match CsvEncoding::parse(encoding)? {
         // Detect like the `.txt` path does. The same latin-1 bytes decoded fine
         // as `.txt` and raised `Failed to decode CSV bytes as utf-8` as `.csv` —
-        // a CLAUDE.md §5 consistency violation (TECH_DEBT C4).
+        // an inconsistency between the two.
         //
         // UTF-8 is attempted **strictly first**, so every file that already
         // decoded keeps byte-identical output; detection only runs where the old
         // code would have returned an error. That makes this strictly more
         // permissive: no previously-succeeding call changes.
-        "auto" => {
-            let utf8 = encoding_for_label("utf-8")?;
-            let (decoded, _, had_errors) = utf8.decode(strip_bom(bytes));
-            if !had_errors {
-                return Ok(decoded.into_owned());
-            }
-            let (text, _detected) = crate::text_encoding::decode_text(bytes);
-            Ok(text)
+        // BOM-less UTF-16 of ASCII text is also valid UTF-8, NULs and all, so
+        // it has to be asked about first.
+        CsvEncoding::Auto if sniffs_utf16(bytes) => Ok(decode_text(bytes).0),
+        CsvEncoding::Auto => {
+            Ok(strict(UTF_8, strip_bom(bytes), "utf-8").unwrap_or_else(|_| decode_text(bytes).0))
         }
-        "utf-8" => {
-            let encoding = encoding_for_label("utf-8")?;
-            let (decoded, _, had_errors) = encoding.decode(bytes);
-            if had_errors {
-                return Err("Failed to decode CSV bytes as utf-8 without replacement".to_string());
-            }
-            Ok(decoded.into_owned())
-        }
-        "utf-8-bom" => {
-            let encoding = encoding_for_label("utf-8")?;
-            let (decoded, _, had_errors) = encoding.decode(strip_bom(bytes));
-            if had_errors {
-                return Err(
-                    "Failed to decode CSV bytes as utf-8-bom without replacement".to_string(),
-                );
-            }
-            Ok(decoded.into_owned())
-        }
-        "latin-1" => {
-            let encoding = encoding_for_label("iso-8859-1")?;
-            let (decoded, _, had_errors) = encoding.decode(bytes);
-            if had_errors {
-                return Err("Failed to decode CSV bytes as latin-1 without replacement".to_string());
-            }
-            Ok(decoded.into_owned())
-        }
-        "windows-1252" => {
-            let encoding = encoding_for_label("windows-1252")?;
-            let (decoded, _, had_errors) = encoding.decode(bytes);
-            if had_errors {
-                return Err(
-                    "Failed to decode CSV bytes as windows-1252 without replacement".to_string(),
-                );
-            }
-            Ok(decoded.into_owned())
-        }
-        other => Err(format!("Unsupported encoding: {other}")),
+        CsvEncoding::Utf8 => strict(UTF_8, bytes, "utf-8"),
+        CsvEncoding::Utf8Bom => strict(UTF_8, strip_bom(bytes), "utf-8-bom"),
+        // The Encoding Standard reads the label latin-1 as windows-1252.
+        CsvEncoding::Latin1 => strict(WINDOWS_1252, bytes, "latin-1"),
+        CsvEncoding::Windows1252 => strict(WINDOWS_1252, bytes, "windows-1252"),
+        CsvEncoding::Cp037 => Ok(crate::text_encoding::decode_ebcdic(bytes, false)),
+        CsvEncoding::Cp500 => Ok(crate::text_encoding::decode_ebcdic(bytes, true)),
     }
 }
 
@@ -92,7 +96,40 @@ pub(crate) fn first_data_line(text: &str) -> Option<&str> {
     text.lines().find(|line| !is_comment_or_empty_line(line))
 }
 
+/// The delimiter of the first line that has one, a title above the table having
+/// none. A `#` line counts only when there is nothing else. `None`: every line
+/// is blank.
+pub(crate) fn sniff_delimiter<S: AsRef<str>, E>(
+    lines: impl Iterator<Item = Result<S, E>>,
+) -> Result<Option<u8>, E> {
+    let mut only_hash = None;
+    let mut seen = 0;
+    for line in lines {
+        let line = line?;
+        let line = line.as_ref();
+        if line.trim().is_empty() {
+            continue;
+        }
+        if is_comment_or_empty_line(line) {
+            only_hash.get_or_insert_with(|| detect_delimiter(line));
+            continue;
+        }
+        if let Some(delimiter) = delimiter_in(line) {
+            return Ok(Some(delimiter));
+        }
+        seen += 1;
+        if seen > TITLE_SEARCH_ROWS {
+            break;
+        }
+    }
+    Ok(if seen > 0 { Some(b',') } else { only_hash })
+}
+
 pub fn detect_delimiter(first_line: &str) -> u8 {
+    delimiter_in(first_line).unwrap_or(b',')
+}
+
+fn delimiter_in(first_line: &str) -> Option<u8> {
     let candidates = [(',', 0usize), ('\t', 1usize), (';', 2usize), ('|', 3usize)];
     let mut counts = [0usize; 4];
     let mut in_quotes = false;
@@ -126,28 +163,24 @@ pub fn detect_delimiter(first_line: &str) -> u8 {
             winner = i;
         }
     }
-    candidates[winner].0 as u8
+    (counts[winner] > 0).then_some(candidates[winner].0 as u8)
 }
 
 pub fn read_to_utf8(file_path: &str, encoding: &str) -> Result<String, String> {
     let bytes = fs::read(file_path).map_err(|e| format!("Failed to read file: {e}"))?;
-    decode_bytes(&bytes, encoding)
+    decode_to_utf8(&bytes, encoding)
 }
 
 pub fn read_first_data_line(file_path: &str, encoding: &str) -> Result<Option<String>, String> {
     let bytes = fs::read(file_path).map_err(|e| format!("Failed to read file: {e}"))?;
-    let text = decode_bytes(&bytes, encoding)?;
+    let text = decode_to_utf8(&bytes, encoding)?;
     Ok(first_data_line(&text).map(|line| line.to_string()))
 }
 
 /// Decode raw CSV bytes to UTF-8 (no filesystem) — the wasm/bytes path.
-pub fn decode_to_utf8(bytes: &[u8], encoding: &str) -> Result<String, String> {
-    decode_bytes(bytes, encoding)
-}
-
 /// First non-comment/non-empty line of raw CSV bytes (for delimiter detection).
 pub fn first_data_line_of(bytes: &[u8], encoding: &str) -> Result<Option<String>, String> {
-    let text = decode_bytes(bytes, encoding)?;
+    let text = decode_to_utf8(bytes, encoding)?;
     Ok(first_data_line(&text).map(|line| line.to_string()))
 }
 

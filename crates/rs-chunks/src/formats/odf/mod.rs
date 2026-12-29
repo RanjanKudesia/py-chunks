@@ -1,12 +1,15 @@
 //! `.odt` / `.odp` OpenDocument chunking (markdown pipeline, with images).
 
+mod changes;
 pub mod container;
 pub mod text;
 
 use crate::chunk::Chunk;
 use crate::error::{ChunkError, Result};
+use crate::formats::md::common::{decode_body, MdBlockType};
 use crate::formats::pipeline::{self, Loaded};
 use crate::options::ChunkOptions;
+use crate::shared::{cover, widen};
 use container::{load as load_container, parse_meta, OdfKind};
 use text::content_to_markdown;
 
@@ -72,6 +75,7 @@ fn chunk_odp(
     )?;
     if loaded.metadata.get("source_type").and_then(|v| v.as_str()) == Some("odp") {
         inject_slide_metadata(&mut chunks);
+        inject_slide_ranges(&mut chunks, loaded);
     }
     Ok(chunks)
 }
@@ -142,22 +146,61 @@ fn inject_slide_metadata(chunks: &mut [Chunk]) {
     }
 }
 
+/// `slide_number` is one slide; a chunk holding several says which, as a
+/// `.pptx` chunk's `slide_range` does.
+fn inject_slide_ranges(chunks: &mut [Chunk], loaded: &Loaded) {
+    let text = decode_body(loaded.markdown.as_bytes());
+    let ids = loaded.ids.for_body(&loaded.markdown, &text);
+    let (blocks, Some(ids)) = ids.parse(&text, false) else {
+        return;
+    };
+    // Each block's slide: the last `## Slide N` heading above it. Numbers only
+    // go up, so a slide's own text saying "Slide 2" is not a new one.
+    let mut slides = std::collections::HashMap::new();
+    let mut at = 0;
+    for (block, ids) in blocks.iter().zip(ids) {
+        if block.block_type == MdBlockType::Heading {
+            let heading = block.content.trim_start_matches('#').trim();
+            at = slide_number_of(heading).map_or(at, |n| at.max(u32::try_from(n).unwrap_or(at)));
+        }
+        if at > 0 {
+            ids.into_iter().for_each(|id| widen(&mut slides, id, at));
+        }
+    }
+    for chunk in chunks {
+        let ids = chunk.metadata["blocks"].as_array().into_iter().flatten();
+        let span = cover(ids.filter_map(|id| slides.get(&(id.as_u64()? as usize)).copied()));
+        if let Some((first, last)) = span.filter(|(first, last)| first < last) {
+            chunk.metadata["slide_range"] = serde_json::json!([first, last]);
+        }
+    }
+}
+
 /// `"Slide 4"` -> `Some(4)`.
 fn slide_number_of(text: &str) -> Option<u64> {
     text.strip_prefix("Slide ")?.trim().parse().ok()
 }
 
 fn load_bytes(bytes: &[u8], filename: &str) -> Result<Loaded> {
+    Ok(load_tracked(bytes, filename)?.0)
+}
+
+/// Each tracked change and the byte of the markdown it sits at.
+type Changes = Vec<(crate::document::Revision, Option<usize>)>;
+
+fn load_tracked(bytes: &[u8], filename: &str) -> Result<(Loaded, Changes)> {
     let kind = kind_for(filename)?;
     let container = load_container(bytes, kind).map_err(ChunkError::Parse)?;
-    let (markdown, slide_count) =
+    let (markdown, slide_count, changes) =
         content_to_markdown(&container.content_xml, kind, &container.image_names)
             .map_err(ChunkError::Parse)?;
-    let (title, creator) = container
+    let meta = container
         .meta_xml
         .as_deref()
         .map(parse_meta)
-        .unwrap_or((None, None));
+        .unwrap_or_default();
+    // Chunk metadata reports `dc:creator`, the last modifier.
+    let (title, creator) = (meta.title, meta.last_modified_by);
     let metadata = match kind {
         OdfKind::Text => serde_json::json!({
             "source_type": "odt", "title": title, "creator": creator,
@@ -166,13 +209,14 @@ fn load_bytes(bytes: &[u8], filename: &str) -> Result<Loaded> {
             "source_type": "odp", "title": title, "creator": creator, "slide_count": slide_count,
         }),
     };
-    Ok(Loaded {
+    let loaded = Loaded {
         markdown,
         images: container.images,
         metadata,
         records: None,
         ids: Default::default(),
-    })
+    };
+    Ok((loaded, changes))
 }
 
 pub fn chunk(
@@ -194,7 +238,14 @@ pub fn chunk(
 }
 
 pub fn chunk_with_options(file_path: &str, opts: &ChunkOptions) -> Result<Vec<Chunk>> {
-    pipeline::chunk_opts(&load(file_path)?, opts)
+    chunk_odp(
+        &load(file_path)?,
+        pipeline::mode_str(opts.mode)?,
+        opts.window_size,
+        opts.overlap,
+        opts.sentences_per_chunk,
+        opts.paragraphs_per_page,
+    )
 }
 
 pub fn chunk_with_images(
@@ -274,11 +325,35 @@ pub fn stream(
 
 /// The structured document (`get_json`): see `formats::pipeline_json`.
 pub fn to_document_from_bytes(data: &[u8], filename: &str) -> Result<crate::document::Document> {
-    Ok(crate::formats::pipeline_json::document(
-        "odt",
-        &load_bytes(data, filename)?,
-        &[],
-    ))
+    let (loaded, changes) = load_tracked(data, filename)?;
+    let mut doc = crate::formats::pipeline_json::document("odt", &loaded, &[]);
+    // Where each block starts in the markdown, its sources joined.
+    let mut end = 0;
+    let ends: Vec<(usize, usize)> = doc
+        .blocks
+        .iter()
+        .map(|b| {
+            end += b.common().source.as_ref().map_or(0, String::len);
+            (end, b.common().id)
+        })
+        .collect();
+    doc.annotations.revisions = changes
+        .into_iter()
+        .map(|(r, at)| crate::document::Revision {
+            block: at.and_then(|at| {
+                let i = ends.partition_point(|&(end, _)| end <= at);
+                ends.get(i).map(|&(_, id)| id)
+            }),
+            ..r
+        })
+        .collect();
+    // The typed fields come from `meta.xml`; what chunk metadata reports stays
+    // in `custom`, and outranks a user-defined property of the same name.
+    let mut meta = container::properties(data);
+    meta.custom.remove("slide_count");
+    meta.custom.append(&mut doc.metadata.custom);
+    doc.metadata = meta;
+    Ok(doc)
 }
 
 /// Chunk a structured document as the file it came from is chunked.
@@ -290,8 +365,30 @@ pub fn chunk_document(
     sentences_per_chunk: usize,
     paragraphs_per_page: usize,
 ) -> Result<Vec<Chunk>> {
+    let mut loaded = crate::formats::pipeline_json::loaded(doc).0;
+    if let Some(map) = loaded.metadata.as_object_mut() {
+        // Only what the file route reports: user-defined properties are not
+        // part of chunk metadata.
+        map.retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "source_type" | "title" | "creator" | "slide_count"
+            )
+        });
+        // `creator` is whoever saved last. Documents from 0.7 have that only as
+        // `author`; a null `creator` says the file named nobody.
+        let nobody = map.get("creator").is_some_and(|v| v.is_null());
+        let creator = doc.metadata.last_modified_by.as_ref().or(doc
+            .metadata
+            .author
+            .as_ref()
+            .filter(|_| !nobody));
+        if creator.is_some() || map.contains_key("creator") {
+            map.insert("creator".into(), serde_json::json!(creator));
+        }
+    }
     chunk_odp(
-        &crate::formats::pipeline_json::loaded(doc).0,
+        &loaded,
         mode,
         window_size,
         overlap,

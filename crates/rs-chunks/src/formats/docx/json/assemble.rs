@@ -22,8 +22,6 @@ pub(super) struct Ctx<'a> {
     pub image_names: &'a HashMap<String, String>,
     /// Report `location.section` only when the document has several sections.
     pub multi_section: bool,
-    /// Report `location.page` only when the document has page information.
-    pub paged: bool,
 }
 
 /// Which JSON id each walker block (by index) became.
@@ -47,6 +45,7 @@ fn span_of(s: &RichSpan, ctx: &Ctx) -> Span {
         code: false,
         link,
         field: s.field.clone(),
+        ruby: s.ruby.clone(),
     }
 }
 
@@ -98,7 +97,7 @@ fn place(id: usize, section: u32, page: Option<u32>, path: &[usize], ctx: &Ctx) 
         heading_path: path.to_vec(),
         location: Location {
             section: ctx.multi_section.then_some(section),
-            page: page.filter(|_| ctx.paged),
+            page,
             ..Location::default()
         },
         ..Common::default()
@@ -159,7 +158,36 @@ pub(super) fn build(blocks: &[DocxBlock], ctx: &Ctx) -> (Vec<Block>, Anchors) {
 
         match b.kind {
             DocxBlockKind::Table => {
-                if let Some(t) = rich.and_then(|r| r.table.as_ref()) {
+                if let Some(c) = &b.chart {
+                    // After a section-ending paragraph, but of its section.
+                    let section = section - u32::from(c.ends_section && !in_box);
+                    let path = path_of(&outline);
+                    let mut id = || {
+                        next_id += 1;
+                        next_id - 1
+                    };
+                    let drawing = place(id(), section, page, &path, ctx);
+                    anchors.insert(idx, drawing.id);
+                    let mut inner = Vec::new();
+                    if let Some(title) = &c.title {
+                        inner.push(Block::Paragraph {
+                            common: place(id(), section, page, &path, ctx),
+                            text: title.clone(),
+                            spans: Vec::new(),
+                        });
+                    }
+                    inner.push(Block::Table {
+                        common: place(id(), section, page, &path, ctx),
+                        rows: c.rows.clone(),
+                    });
+                    target.push(Block::Drawing {
+                        common: drawing,
+                        alt: c.alt.clone().filter(|a| !a.trim().is_empty()),
+                        object: None,
+                        blocks: inner,
+                        shape: false,
+                    });
+                } else if let Some(t) = rich.and_then(|r| r.table.as_ref()) {
                     anchors.insert(idx, next_id);
                     // Ids for everything it could nest, used or not (a cell
                     // covered by a merge nests nothing here), so the chunk
@@ -254,6 +282,21 @@ pub(super) fn build(blocks: &[DocxBlock], ctx: &Ctx) -> (Vec<Block>, Anchors) {
             first.get_or_insert(id);
             p
         };
+        // A heading with no text is no `heading` block: its first picture
+        // carries the level and style, so the section it opens survives.
+        let mut bare = docx_heading_level(b.heading_style.as_deref(), b.outline_level)
+            .filter(|_| !anchors.contains_key(&idx));
+        let mut media = |id: usize, paragraph: Option<usize>| {
+            let level = bare.take();
+            Common {
+                paragraph,
+                heading_level: level,
+                style: level
+                    .and(b.heading_style.as_deref())
+                    .map(|s| ctx.styles.name(s).unwrap_or(s).to_string()),
+                ..place(id, section, page, &path, ctx)
+            }
+        };
         // A table's images already sit in their cells (table::build).
         let loose =
             if matches!(b.kind, DocxBlockKind::Table) && rich.is_some_and(|r| r.table.is_some()) {
@@ -266,10 +309,7 @@ pub(super) fn build(blocks: &[DocxBlock], ctx: &Ctx) -> (Vec<Block>, Anchors) {
             next_id += 1;
             anchors.entry(idx).or_insert(id);
             target.push(Block::Image {
-                common: Common {
-                    paragraph: joined(id),
-                    ..place(id, section, page, &path, ctx)
-                },
+                common: media(id, joined(id)),
                 alt: alt
                     .clone()
                     .or_else(|| b.image_alt.clone())
@@ -279,17 +319,20 @@ pub(super) fn build(blocks: &[DocxBlock], ctx: &Ctx) -> (Vec<Block>, Anchors) {
         }
         // A drawing with no picture (chart, shape): every chunk mode marks it
         // with an image placeholder, so the document keeps it too.
-        if b.has_drawing && b.images.is_empty() && matches!(b.kind, DocxBlockKind::Paragraph) {
+        // An embedded object is one too, pictures beside it or not.
+        if let Some(shape) = b
+            .drawing_block()
+            .filter(|_| matches!(b.kind, DocxBlockKind::Paragraph))
+        {
             let id = next_id;
             next_id += 1;
             anchors.entry(idx).or_insert(id);
             target.push(Block::Drawing {
-                common: Common {
-                    paragraph: joined(id),
-                    ..place(id, section, page, &path, ctx)
-                },
+                common: media(id, joined(id)),
                 alt: b.image_alt.clone().filter(|a| !a.trim().is_empty()),
+                object: b.object.clone(),
                 blocks: Vec::new(),
+                shape,
             });
         }
         // Breaks sit between pages, so they carry no page of their own.

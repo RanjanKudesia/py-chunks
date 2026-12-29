@@ -9,7 +9,9 @@
 
 use crate::document::{Block, Cell, Common, Document, ListItem, Location, Metadata, Row, SCHEMA};
 
-use super::common::{collapse_whitespace, decode_html_entities, HtmlBlock, HtmlBlockType};
+use super::common::{
+    collapse_whitespace, decode_html_entities, list_item, HtmlBlock, HtmlBlockType, HtmlImage,
+};
 
 #[derive(Default)]
 pub(crate) struct Builder {
@@ -17,6 +19,8 @@ pub(crate) struct Builder {
     next: usize,
     /// Open headings, outermost first: (level, id).
     outline: Vec<(u32, usize)>,
+    /// The region of the block being built.
+    region: Option<&'static str>,
 }
 
 impl Builder {
@@ -26,6 +30,7 @@ impl Builder {
         Common {
             id,
             heading_path: self.outline.iter().map(|&(_, id)| id).collect(),
+            region: self.region.map(str::to_string),
             location: Location {
                 chapter,
                 ..Location::default()
@@ -34,10 +39,19 @@ impl Builder {
         }
     }
 
+    fn image(&mut self, image: &HtmlImage, chapter: Option<u32>) -> Block {
+        Block::Image {
+            common: self.common(chapter),
+            alt: image.alt.clone(),
+            name: image.name.clone(),
+        }
+    }
+
     /// One document's blocks; a chapter starts its own outline.
     pub fn push(&mut self, blocks: &[HtmlBlock], chapter: Option<u32>) {
         self.outline.clear();
         for b in blocks {
+            self.region = b.region;
             match b.block_type {
                 HtmlBlockType::Heading => {
                     let level = b.heading_level as u32;
@@ -75,12 +89,17 @@ impl Builder {
                     let items = b
                         .content
                         .split('\n')
-                        .map(|t| ListItem {
-                            level: 0,
+                        .map(list_item)
+                        .map(|(level, t)| ListItem {
+                            level: level as u32,
                             text: t.to_string(),
                             marker: None,
                             spans: Vec::new(),
-                            common: self.common(chapter),
+                            // The list says where its items are.
+                            common: Common {
+                                region: None,
+                                ..self.common(chapter)
+                            },
                         })
                         .collect();
                     self.out.push(Block::List {
@@ -91,10 +110,11 @@ impl Builder {
                 }
                 HtmlBlockType::Table => {
                     let common = self.common(chapter);
-                    let rows = b
+                    let mut rows: Vec<Row> = b
                         .content
                         .split('\n')
                         .map(|r| Row {
+                            before: 0,
                             cells: r
                                 .split(" | ")
                                 .map(|t| Cell {
@@ -108,7 +128,22 @@ impl Builder {
                             header: false,
                         })
                         .collect();
+                    for image in &b.images {
+                        let block = self.image(image, chapter);
+                        if let Some(cell) = image
+                            .cell
+                            .and_then(|(r, c)| rows.get_mut(r)?.cells.get_mut(c))
+                        {
+                            cell.blocks.push(block);
+                        }
+                    }
                     self.out.push(Block::Table { common, rows });
+                }
+                HtmlBlockType::Image => {
+                    for image in &b.images {
+                        let block = self.image(image, chapter);
+                        self.out.push(block);
+                    }
                 }
             }
         }
@@ -170,7 +205,7 @@ fn head_metadata(text: &str) -> Metadata {
 
 /// The value of attribute `name` in the tag starting at `at` (`tag` is that
 /// tag, lowercased), quoted or bare, from the original text.
-fn attr(text: &str, at: usize, tag: &str, name: &str) -> Option<String> {
+pub(super) fn attr(text: &str, at: usize, tag: &str, name: &str) -> Option<String> {
     let mut from = 0;
     while let Some(i) = tag[from..].find(name) {
         let i = from + i;
@@ -185,7 +220,7 @@ fn attr(text: &str, at: usize, tag: &str, name: &str) -> Option<String> {
         return Some(match raw.chars().next() {
             Some(q @ ('"' | '\'')) => raw[1..].split(q).next().unwrap_or("").to_string(),
             _ => raw
-                .split(|c: char| c.is_ascii_whitespace() || c == '/')
+                .split(|c: char| c.is_ascii_whitespace() || c == '>')
                 .next()
                 .unwrap_or("")
                 .to_string(),

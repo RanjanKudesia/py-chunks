@@ -6,12 +6,15 @@
 
 use crate::entities::read_event_folding_entities;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io::{Cursor, Read};
 
 use quick_xml::events::Event;
 use quick_xml::name::QName;
 use quick_xml::Reader as XmlReader;
 use zip::ZipArchive;
+
+use crate::formats::zip_limits::{self, MAX_XML};
 
 type Zip = ZipArchive<Cursor<Vec<u8>>>;
 
@@ -82,7 +85,9 @@ fn parse_toc(xml: &[u8]) -> Vec<(String, String)> {
     let mut anchor_href: Option<String> = None;
 
     loop {
-        match reader.read_event_into(&mut buf) {
+        // Entity references arrive as their own event; fold them back into text.
+        let mut spill = String::new();
+        match read_event_folding_entities!(reader, &mut buf, &mut spill) {
             Ok(Event::Eof) | Err(_) => break,
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
                 match local_name(e.name()).as_slice() {
@@ -203,14 +208,6 @@ fn resolve_href(base_dir: &str, href: &str) -> String {
     parts.join("/")
 }
 
-fn unescape_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-}
-
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -259,8 +256,8 @@ fn find_opf_path(zip: &mut Zip) -> Result<String, String> {
 }
 
 pub fn parse(file_bytes: Vec<u8>) -> Result<EpubPackage, String> {
-    let mut zip = ZipArchive::new(Cursor::new(file_bytes))
-        .map_err(|e| format!("Not a valid EPUB (zip) file: {e}"))?;
+    let mut zip =
+        crate::formats::zip_limits::open(Cursor::new(file_bytes), "Not a valid EPUB (zip) file")?;
 
     let opf_path = find_opf_path(&mut zip)?;
     let opf_dir = opf_path
@@ -282,9 +279,10 @@ pub fn parse(file_bytes: Vec<u8>) -> Result<EpubPackage, String> {
     let mut spine_idrefs: Vec<String> = Vec::new();
 
     let mut reader = XmlReader::from_reader(opf.as_slice());
-    reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
     let mut cur_meta: Option<Vec<u8>> = None; // which dc:* element we're inside
+                                              // Its text so far: an entity reference splits it into several events.
+    let mut value = String::new();
     loop {
         // Entity references arrive as their own event; fold them back into text.
         let mut spill = String::new();
@@ -299,6 +297,7 @@ pub fn parse(file_bytes: Vec<u8>) -> Result<EpubPackage, String> {
                     b"title" | b"language" | b"creator" | b"identifier" | b"publisher"
                     | b"contributor" | b"subject" => {
                         cur_meta = Some(name);
+                        value.clear();
                     }
                     b"item" => {
                         if let (Some(id), Some(href)) = (attr(e, b"id"), attr(e, b"href")) {
@@ -335,11 +334,17 @@ pub fn parse(file_bytes: Vec<u8>) -> Result<EpubPackage, String> {
                     _ => {}
                 }
             }
-            Ok(Event::Text(t)) => {
-                if let Some(m) = &cur_meta {
-                    let text = unescape_entities(&String::from_utf8_lossy(t.as_ref()))
-                        .trim()
-                        .to_string();
+            // References arrive already resolved: decoding again would turn a
+            // written "&amp;amp;" into "&".
+            Ok(Event::Text(t)) if cur_meta.is_some() => {
+                value.push_str(&String::from_utf8_lossy(t.as_ref()));
+            }
+            Ok(Event::CData(t)) if cur_meta.is_some() => {
+                value.push_str(&String::from_utf8_lossy(t.as_ref()));
+            }
+            Ok(Event::End(_)) => {
+                if let Some(m) = cur_meta.take() {
+                    let text = value.trim().to_string();
                     if !text.is_empty() {
                         let slot = match m.as_slice() {
                             b"title" => &mut pkg.title,
@@ -370,13 +375,15 @@ pub fn parse(file_bytes: Vec<u8>) -> Result<EpubPackage, String> {
                     }
                 }
             }
-            Ok(Event::End(_)) => cur_meta = None,
             _ => {}
         }
         buf.clear();
     }
 
     // ── Resolve spine → ordered XHTML docs; collect images ──
+    // The reading order may name one chapter any number of times, and each
+    // time is another copy of it.
+    let mut held = 0u64;
     for idref in &spine_idrefs {
         // One dangling href must not lose the book — an 800-chunk EPUB with a
         // single missing chapter is still overwhelmingly worth returning — but
@@ -391,11 +398,20 @@ pub fn parse(file_bytes: Vec<u8>) -> Result<EpubPackage, String> {
         let is_navigation =
             props.split_whitespace().any(|p| p == "nav") || looks_like_navigation(idref, href);
         match read_entry(&mut zip, &full) {
-            Some(bytes) => pkg.spine.push(EpubDoc {
-                href: full,
-                bytes,
-                is_navigation,
-            }),
+            Some(bytes) => {
+                held += bytes.len() as u64;
+                if held > MAX_XML {
+                    return Err(format!(
+                        "Refused: the book's chapters add up to more than {}",
+                        zip_limits::bytes(MAX_XML)
+                    ));
+                }
+                pkg.spine.push(EpubDoc {
+                    href: full,
+                    bytes,
+                    is_navigation,
+                })
+            }
             None => pkg.skipped_spine_items.push(full),
         }
     }
@@ -416,12 +432,16 @@ pub fn parse(file_bytes: Vec<u8>) -> Result<EpubPackage, String> {
         }
     }
 
+    let mut read = HashSet::new();
     for id in &manifest_order {
         let Some((href, mt, _props)) = manifest.get(id) else {
             continue;
         };
         if mt.starts_with("image/") {
             let full = resolve_href(&opf_dir, href);
+            if !read.insert(full.clone()) {
+                continue;
+            }
             if let Some(bytes) = read_entry(&mut zip, &full) {
                 pkg.images.push((full, bytes));
             }

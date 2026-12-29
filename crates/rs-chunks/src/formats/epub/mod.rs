@@ -65,8 +65,28 @@ fn validate_args(
     )
 }
 
-fn image_key(href: &str) -> String {
-    href.rsplit('/').next().unwrap_or(href).to_string()
+/// The package's images as `(name, path, bytes)`. The name is the file name,
+/// numbered where a different image in another folder already has it.
+fn named_images(pkg: &EpubPackage) -> Vec<(String, &str, &[u8])> {
+    let mut taken = std::collections::HashMap::new();
+    // The last number given to each file name.
+    let mut last = std::collections::HashMap::new();
+    let mut out = Vec::with_capacity(pkg.images.len());
+    for (href, bytes) in &pkg.images {
+        let file = href.rsplit('/').next().unwrap_or(href);
+        let mut name = file.to_string();
+        let n = last.entry(file).or_insert(1);
+        while taken.get(&name).is_some_and(|&other| other != bytes) {
+            *n += 1;
+            name = match file.rsplit_once('.') {
+                Some((stem, ext)) => format!("{stem}-{n}.{ext}"),
+                None => format!("{file}-{n}"),
+            };
+        }
+        taken.insert(name.clone(), bytes);
+        out.push((name, href.as_str(), bytes.as_slice()));
+    }
+    out
 }
 
 fn load(file_path: &str) -> Result<EpubPackage> {
@@ -201,12 +221,7 @@ pub fn chunk_document(
 /// Markdown for an EPUB structured document.
 pub fn markdown_from_document(doc: &crate::document::Document) -> String {
     let (pkg, chapters) = lower::book(doc);
-    extract::book_markdown(
-        pkg.title.as_deref(),
-        chapters
-            .iter()
-            .map(|c| crate::formats::html::to_markdown::blocks_to_markdown(&c.blocks)),
-    )
+    extract::book_markdown(pkg.title.as_deref(), chapters.into_iter().map(|c| c.blocks))
 }
 
 pub fn chunk_with_options(file_path: &str, opts: &ChunkOptions) -> Result<Vec<Chunk>> {
@@ -262,15 +277,14 @@ pub fn chunk_with_images(
     )
     .map_err(ChunkError::Parse)?;
 
-    let mut chunks: Vec<Chunk> = pkg
-        .images
+    let images = named_images(&pkg);
+    let mut chunks: Vec<Chunk> = images
         .iter()
-        .map(|(href, _)| {
-            let key = image_key(href);
+        .map(|(name, href, _)| {
             Chunk::new(
-                key.clone(),
+                name.clone(),
                 "image",
-                serde_json::json!({ "image_name": key, "href": href }),
+                serde_json::json!({ "image_name": name, "href": href }),
             )
         })
         .collect();
@@ -279,10 +293,9 @@ pub fn chunk_with_images(
             .into_iter()
             .map(|r| Chunk::new(r.content, r.content_type.as_str(), r.metadata)),
     );
-    let images = pkg
-        .images
-        .iter()
-        .map(|(href, b)| (image_key(href), b.clone()))
+    let images = images
+        .into_iter()
+        .map(|(n, _, b)| (n, b.to_vec()))
         .collect();
     Ok((chunks, images))
 }
@@ -294,10 +307,9 @@ pub fn to_markdown(file_path: &str) -> Result<String> {
 pub fn to_markdown_with_images(file_path: &str) -> Result<crate::chunk::MarkdownWithImages> {
     let pkg = load(file_path)?;
     let md = package_to_markdown(&pkg);
-    let images = pkg
-        .images
-        .iter()
-        .map(|(href, b)| (image_key(href), b.clone()))
+    let images = named_images(&pkg)
+        .into_iter()
+        .map(|(n, _, b)| (n, b.to_vec()))
         .collect();
     Ok((md, images))
 }
@@ -328,15 +340,14 @@ pub fn chunk_with_images_from_bytes(
         paragraphs_per_page,
     )
     .map_err(ChunkError::Parse)?;
-    let mut chunks: Vec<Chunk> = pkg
-        .images
+    let images = named_images(&pkg);
+    let mut chunks: Vec<Chunk> = images
         .iter()
-        .map(|(href, _)| {
-            let key = image_key(href);
+        .map(|(name, href, _)| {
             Chunk::new(
-                key.clone(),
+                name.clone(),
                 "image",
-                serde_json::json!({"image_name": key, "href": href}),
+                serde_json::json!({ "image_name": name, "href": href }),
             )
         })
         .collect();
@@ -345,10 +356,9 @@ pub fn chunk_with_images_from_bytes(
             .into_iter()
             .map(|r| Chunk::new(r.content, r.content_type.as_str(), r.metadata)),
     );
-    let images = pkg
-        .images
-        .iter()
-        .map(|(href, b)| (image_key(href), b.clone()))
+    let images = images
+        .into_iter()
+        .map(|(n, _, b)| (n, b.to_vec()))
         .collect();
     Ok((chunks, images))
 }
@@ -356,10 +366,9 @@ pub fn chunk_with_images_from_bytes(
 pub fn to_markdown_with_images_from_bytes(data: &[u8]) -> Result<crate::chunk::MarkdownWithImages> {
     let pkg = parse(data.to_vec()).map_err(ChunkError::Parse)?;
     let md = package_to_markdown(&pkg);
-    let images = pkg
-        .images
-        .iter()
-        .map(|(href, b)| (image_key(href), b.clone()))
+    let images = named_images(&pkg)
+        .into_iter()
+        .map(|(n, _, b)| (n, b.to_vec()))
         .collect();
     Ok((md, images))
 }

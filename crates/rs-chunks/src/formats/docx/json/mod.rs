@@ -5,15 +5,14 @@
 //! relationships, notes, comments and per-section headers/footers.
 
 mod annotations;
+pub(super) use annotations::read_comments;
 mod assemble;
 mod table;
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
-use zip::ZipArchive;
-
-use crate::document::{Annotations, Document, SCHEMA};
+use crate::document::{Annotations, Document, Revision, SCHEMA};
 
 use super::block_api::parse_docx_blocks_rich;
 use super::docx_aux::read_zip_entry;
@@ -57,9 +56,9 @@ fn join(dir: &str, target: &str) -> String {
 }
 
 pub(crate) fn document_from_bytes(bytes: &[u8]) -> Result<Document, String> {
-    let (blocks, pager, section_refs) = parse_docx_blocks_rich(bytes)?;
-    let mut archive = ZipArchive::new(Cursor::new(bytes))
-        .map_err(|e| format!("DOCX is not a valid zip archive: {e}"))?;
+    let (mut blocks, pager, section_refs) = parse_docx_blocks_rich(bytes)?;
+    let mut archive =
+        crate::formats::zip_limits::open(Cursor::new(bytes), "DOCX is not a valid zip archive")?;
     let main = resolve_main_part(&mut archive).unwrap_or_else(|| "word/document.xml".into());
     let (dir, rels) = rels_path(&main);
 
@@ -73,6 +72,8 @@ pub(crate) fn document_from_bytes(bytes: &[u8]) -> Result<Document, String> {
 
     let mut image_names = HashMap::new();
     let targets = parse_rels_targets(&mut archive, &rels);
+    // Many relationships may lead to one part, which is read once.
+    let mut read = HashMap::new();
     for (rid, _) in blocks.iter().flat_map(|b| b.images.iter()) {
         if image_names.contains_key(rid) {
             continue;
@@ -81,45 +82,59 @@ pub(crate) fn document_from_bytes(bytes: &[u8]) -> Result<Document, String> {
             continue;
         };
         let path = join(&dir, target);
-        let Ok(f) = archive.by_name(&path) else {
-            continue;
-        };
-        let mut data = Vec::new();
-        if f.take(MAX_IMAGE).read_to_end(&mut data).is_ok() {
-            if let Some(name) = image_hash_name(&data, &path) {
-                image_names.insert(rid.clone(), name);
-            }
+        let name = read.entry(path).or_insert_with_key(|path| {
+            let mut data = Vec::new();
+            let part = archive.by_name(path).ok()?;
+            part.take(MAX_IMAGE).read_to_end(&mut data).ok()?;
+            image_hash_name(&data, path)
+        });
+        if let Some(name) = name {
+            image_names.insert(rid.clone(), name.clone());
         }
     }
 
+    let (pagination, _) = super::page_estimate::apply(&mut blocks, pager.pagination());
     let sections = 1 + blocks.iter().filter(|b| b.section_break).count();
     let ctx = assemble::Ctx {
         styles: &styles,
         links: &links,
         image_names: &image_names,
         multi_section: sections > 1,
-        paged: pager.pagination().is_some(),
     };
     let (out, anchors) = assemble::build(&blocks, &ctx);
 
     let mut footnotes = annotations::read_notes(&mut archive, "footnotes");
     let mut endnotes = annotations::read_notes(&mut archive, "endnotes");
     let mut comments = annotations::read_comments(&mut archive);
+    let revisions = blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(idx, b)| {
+            let block = anchors.get(&idx).copied();
+            b.rich
+                .iter()
+                .flat_map(|r| &r.revisions)
+                .map(move |r| Revision { block, ..r.clone() })
+        })
+        .collect();
     for (idx, b) in blocks.iter().enumerate() {
         let Some(&id) = anchors.get(&idx) else {
             continue;
         };
-        for n in footnotes
-            .iter_mut()
-            .filter(|n| b.footnote_refs.contains(&n.id))
-        {
-            n.block.get_or_insert(id);
-        }
-        for n in endnotes
-            .iter_mut()
-            .filter(|n| b.endnote_refs.contains(&n.id))
-        {
-            n.block.get_or_insert(id);
+        for (notes, refs, end) in [
+            (&mut footnotes, &b.footnote_refs, false),
+            (&mut endnotes, &b.endnote_refs, true),
+        ] {
+            for n in notes
+                .iter_mut()
+                .filter(|n| n.block.is_none() && refs.contains(&n.id))
+            {
+                n.block = Some(id);
+                n.offset = b.notes.as_ref().and_then(|r| {
+                    let at = r.at.iter().find(|a| a.0 == end && a.1 == n.id);
+                    at.map(|a| a.2)
+                });
+            }
         }
         if let Some(r) = b.rich.as_deref() {
             for c in comments.iter_mut().filter(|c| r.comments.contains(&c.id)) {
@@ -135,12 +150,13 @@ pub(crate) fn document_from_bytes(bytes: &[u8]) -> Result<Document, String> {
         schema: SCHEMA.into(),
         format: "docx".into(),
         metadata,
-        pagination: pager.pagination(),
+        pagination: Some(pagination),
         blocks: out,
         annotations: Annotations {
             footnotes,
             endnotes,
             comments,
+            revisions,
             headers,
             footers,
             ..Annotations::default()

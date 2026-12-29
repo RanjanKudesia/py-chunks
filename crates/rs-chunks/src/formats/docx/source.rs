@@ -10,7 +10,7 @@ use std::io::Cursor;
 
 use zip::ZipArchive;
 
-use super::block_model::DocxBlock;
+use super::block_model::{DocxBlock, PageBreakSignal};
 use crate::document::HeaderFooter;
 
 use super::docx_aux::{extract_notes_map, read_zip_entry};
@@ -18,9 +18,9 @@ use super::structural_model::MAX_DOCX_AUX_XML_BYTES as MAX_AUX_XML_BYTES;
 
 pub(super) struct Source {
     pub blocks: Vec<DocxBlock>,
-    /// How `DocxBlock::page` was obtained; `None` when the file has no page
-    /// signal (chunkers then estimate, as they always have).
-    pub pagination: Option<crate::document::Pagination>,
+    /// Set for a file with no saved layout, whose `DocxBlock::page` is then an
+    /// estimate: what ended each page (`page_estimate`).
+    pub estimate: Option<Vec<PageBreakSignal>>,
     pub aux: Aux,
 }
 
@@ -42,6 +42,10 @@ pub(super) struct Aux {
     /// Markdown's `> header` line: every header of every section, in document
     /// order, deduped, joined with " | " — the JSON's `annotations.headers`.
     pub md_header: String,
+    /// Markdown: every footer, joined as the headers are.
+    pub md_footer: String,
+    /// Markdown: the reviewers' comments, as `(author, text)`.
+    pub md_comments: Vec<(Option<String>, String)>,
 }
 
 /// Which side reads a consumer needs.
@@ -59,8 +63,10 @@ pub(super) enum Needs {
 
 impl Source {
     pub fn from_bytes(bytes: &[u8], needs: Needs) -> Result<Source, String> {
-        let mut archive = ZipArchive::new(Cursor::new(bytes))
-            .map_err(|e| format!("DOCX is not a valid zip archive: {e}"))?;
+        let mut archive = crate::formats::zip_limits::open(
+            Cursor::new(bytes),
+            "DOCX is not a valid zip archive",
+        )?;
         let numbered = matches!(needs, Needs::BlocksNumbered | Needs::Markdown);
         let (mut blocks, pager, section_refs) =
             super::block_api::blocks_from_archive(&mut archive, false, numbered)?;
@@ -104,13 +110,16 @@ impl Source {
                     .as_deref()
                     .map(super::to_markdown::parse_rels_xml)
                     .unwrap_or_default();
-                let (headers, _) = read_sections(&mut archive, &section_refs);
+                let (headers, footers) = read_sections(&mut archive, &section_refs);
                 aux.md_header = header_line(&headers);
+                aux.md_footer = header_line(&footers);
+                aux.md_comments = comment_lines(&super::json::read_comments(&mut archive));
             }
         }
+        let (_, estimate) = super::page_estimate::apply(&mut blocks, pager.pagination());
         Ok(Source {
             blocks,
-            pagination: pager.pagination(),
+            estimate,
             aux,
         })
     }
@@ -133,7 +142,16 @@ pub(super) fn running(parts: &[HeaderFooter]) -> Option<String> {
         .map(|h| h.text.clone())
 }
 
-/// Markdown's header line: every header, in document order, deduped.
+pub(super) fn comment_lines(
+    comments: &[crate::document::Comment],
+) -> Vec<(Option<String>, String)> {
+    comments
+        .iter()
+        .map(|c| (c.author.clone(), c.text.clone()))
+        .collect()
+}
+
+/// Markdown's header (or footer) line: every one, in document order, deduped.
 pub(super) fn header_line(headers: &[HeaderFooter]) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for h in headers {

@@ -7,12 +7,13 @@
 
 use std::collections::HashMap;
 
-use crate::document::{Block, Common, Document, Span};
+use crate::document::{Annotations, Block, Common, Document, Span};
 
 use super::block_model::{docx_heading_level, DocxBlock, DocxBlockKind, ListNumber};
-use super::lower_table::{grid, table_images};
+use super::lower_table::{chart_text, grid, table_images};
+use super::notes::NoteRef;
 use super::runs::Runs;
-use super::source::{header_line, running, Aux, Source};
+use super::source::{comment_lines, header_line, running, Aux, Source};
 use super::table_render::render_table_markdown;
 
 /// Lower a document. Only the DOCX family is lowered: other formats will each
@@ -29,6 +30,8 @@ pub(super) fn source(doc: &Document) -> Result<Source, String> {
         links: HashMap::new(),
         ids: HashMap::new(),
         top: 0,
+        notes: &doc.annotations,
+        repeat_budget: crate::shared::MAX_REPEATED_BYTES,
     };
     for b in &doc.blocks {
         l.top = b.common().id;
@@ -44,15 +47,20 @@ pub(super) fn source(doc: &Document) -> Result<Source, String> {
         footer_text: running(&a.footers),
         hyperlinks: l.links,
         md_header: header_line(&a.headers),
+        md_footer: header_line(&a.footers),
+        md_comments: comment_lines(&a.comments),
     };
+    let mut blocks = super::block_api::join_heading_lines(l.out);
+    let (_, estimate) = super::page_estimate::apply(&mut blocks, doc.pagination.clone());
     Ok(Source {
-        blocks: l.out,
-        pagination: doc.pagination.clone(),
+        blocks,
+        estimate,
         aux,
     })
 }
 
-struct Lower {
+struct Lower<'a> {
+    repeat_budget: usize,
     out: Vec<DocxBlock>,
     /// Link "relationship id" -> URL. The JSON carries the URL itself, so the
     /// URL is its own id.
@@ -61,42 +69,15 @@ struct Lower {
     ids: HashMap<usize, usize>,
     /// Id of the top-level block being lowered: what chunks name.
     top: usize,
-}
-
-fn empty(kind: DocxBlockKind, page: Option<u32>) -> DocxBlock {
-    DocxBlock {
-        kind,
-        text: String::new(),
-        has_drawing: false,
-        is_list: false,
-        list_level: 0,
-        heading_style: None,
-        outline_level: None,
-        page_break: false,
-        section_break: false,
-        rendered_page_break: false,
-        image_alt: None,
-        image_rid: None,
-        images: Vec::new(),
-        footnote_refs: Vec::new(),
-        endnote_refs: Vec::new(),
-        num_id: None,
-        hyperlinks: Vec::new(),
-        alt_chunk_rid: None,
-        continuation: false,
-        number: None,
-        page,
-        pictures: 0,
-        nested_tables: 0,
-        in_text_box: false,
-        json_id: 0,
-        image_ids: Vec::new(),
-        rich: None,
-    }
+    notes: &'a Annotations,
 }
 
 /// A paragraph's chunk text, one string per soft-line segment.
 pub(super) fn segments(text: &str, spans: &[Span]) -> Vec<String> {
+    runs_of(text, spans).segments()
+}
+
+fn runs_of(text: &str, spans: &[Span]) -> Runs {
     let mut runs = Runs::default();
     if spans.is_empty() {
         runs.push_str(text);
@@ -107,7 +88,7 @@ pub(super) fn segments(text: &str, spans: &[Span]) -> Vec<String> {
             runs.close(s.bold, s.italic);
         }
     }
-    runs.segments()
+    runs
 }
 
 /// `<w:hyperlink r:id>` runs: the only links markdown writes. A HYPERLINK
@@ -178,7 +159,33 @@ fn counter_of(marker: &str) -> u32 {
     }
 }
 
-impl Lower {
+impl Lower<'_> {
+    /// The references of the block `c` stands for, at the byte offsets in
+    /// `text` the document gives (at the end where it gives none).
+    fn note_refs(&self, c: &Common, text: &str) -> Vec<NoteRef> {
+        [
+            (&c.footnotes, &self.notes.footnotes, false),
+            (&c.endnotes, &self.notes.endnotes, true),
+        ]
+        .into_iter()
+        .flat_map(|(ids, notes, end)| {
+            ids.iter().map(move |id| {
+                let at = notes
+                    .iter()
+                    .find(|n| n.id == *id && n.block == Some(c.id))
+                    .and_then(|n| n.offset)
+                    .and_then(|o| text.char_indices().nth(o))
+                    .map_or(text.len(), |(at, _)| at);
+                NoteRef {
+                    at,
+                    end,
+                    id: id.clone(),
+                }
+            })
+        })
+        .collect()
+    }
+
     fn paragraph(
         &mut self,
         c: &Common,
@@ -189,8 +196,10 @@ impl Lower {
         let page = c.location.page;
         let links = hyperlinks(spans, &mut self.links);
         self.ids.insert(c.id, self.out.len());
-        for (i, seg) in segments(text, spans).into_iter().enumerate() {
-            let mut b = empty(DocxBlockKind::Paragraph, page);
+        let runs = runs_of(text, spans);
+        let first = self.out.len();
+        for (i, seg) in runs.segments().into_iter().enumerate() {
+            let mut b = DocxBlock::empty(DocxBlockKind::Paragraph, page);
             b.text = seg;
             b.json_id = self.top;
             b.continuation = i > 0;
@@ -204,6 +213,8 @@ impl Lower {
             }
             self.out.push(b);
         }
+        let refs = self.note_refs(c, runs.text());
+        super::notes::attach(&mut self.out[first..], &runs, refs);
     }
 
     /// The paragraph a picture or break sits in: the one its `paragraph`
@@ -214,9 +225,14 @@ impl Lower {
         let i = match c.paragraph.and_then(|p| self.ids.get(&p).copied()) {
             Some(i) if Some(i) == latest => i,
             _ => {
+                let (heading_style, outline_level) = c
+                    .heading_level
+                    .map_or((None, None), |l| heading_style(c, l));
                 self.out.push(DocxBlock {
                     json_id: self.top,
-                    ..empty(DocxBlockKind::Paragraph, c.location.page)
+                    heading_style,
+                    outline_level,
+                    ..DocxBlock::empty(DocxBlockKind::Paragraph, c.location.page)
                 });
                 self.out.len() - 1
             }
@@ -272,9 +288,9 @@ impl Lower {
                 }
             }
             Block::Table { common, rows } => {
-                let mut t = empty(DocxBlockKind::Table, common.location.page);
+                let mut t = DocxBlock::empty(DocxBlockKind::Table, common.location.page);
                 t.json_id = self.top;
-                t.text = render_table_markdown(&grid(rows));
+                t.text = render_table_markdown(&grid(rows, &mut self.repeat_budget));
                 t.pictures = table_images(rows, &mut t.images);
                 t.has_drawing = !t.images.is_empty();
                 if !t.text.is_empty() || t.has_drawing {
@@ -296,7 +312,32 @@ impl Lower {
                     .push((name.clone().unwrap_or_default(), alt.clone()));
                 p.pictures += 1;
             }
-            Block::Drawing { common, alt, .. } => {
+            Block::Drawing {
+                common,
+                alt,
+                blocks,
+                shape,
+                ..
+            } => {
+                // A bare shape: the paragraph is there, with nothing to show.
+                if *shape {
+                    self.holder(common);
+                    return;
+                }
+                if let Some(rows) = blocks.iter().find_map(|b| match b {
+                    Block::Table { rows, .. } => Some(rows),
+                    _ => None,
+                }) {
+                    let title = blocks.iter().find_map(|b| match b {
+                        Block::Paragraph { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    });
+                    let mut t = DocxBlock::empty(DocxBlockKind::Table, common.location.page);
+                    t.json_id = self.top;
+                    t.text = chart_text(alt.as_deref(), title, rows);
+                    self.out.push(t);
+                    return;
+                }
                 let top = self.top;
                 let p = self.holder(common);
                 p.image_ids.push(top);
@@ -335,8 +376,8 @@ fn heading_style(c: &Common, level: u32) -> (Option<String>, Option<u32>) {
     let id = style_id(c);
     match docx_heading_level(id.as_deref(), None) {
         Some(l) if l == level => (id, None),
-        Some(_) => (None, Some(level - 1)),
-        None => (id, Some(level - 1)),
+        Some(_) => (None, Some(level.saturating_sub(1))),
+        None => (id, Some(level.saturating_sub(1))),
     }
 }
 

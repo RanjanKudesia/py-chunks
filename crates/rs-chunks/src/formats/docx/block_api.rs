@@ -5,8 +5,7 @@ use std::io::Cursor;
 use zip::ZipArchive;
 
 use super::block_model::{
-    docx_heading_level, DocxBlock, DocxBlockKind, IndexedParagraph, PageBreakSignal,
-    ParagraphEvent, MIN_PARAGRAPH_CHARS,
+    docx_heading_level, DocxBlock, DocxBlockKind, IndexedParagraph, PageBreakSignal, ParagraphEvent,
 };
 use super::images_rels::image_placeholder;
 use super::stream_walker::parse_document_xml_blocks_streaming;
@@ -34,9 +33,9 @@ pub(super) fn indexed_paragraphs(blocks: Vec<DocxBlock>) -> Vec<IndexedParagraph
         .collect()
 }
 
-/// Whitespace-collapsing, length-filtering flavour of the DOCX walker used by
+/// Whitespace-collapsing flavour of the DOCX walker used by
 /// `sliding_window`, `sentence` and `page_aware`. Emits one event per
-/// accepted paragraph or table along with any `<w:br type="page">` /
+/// paragraph or table that is not only whitespace, along with any `<w:br type="page">` /
 /// `<w:sectPr>` boundary signal observed inside the paragraph.
 pub(super) fn paragraph_events(blocks: Vec<DocxBlock>) -> Vec<ParagraphEvent> {
     let mut events: Vec<ParagraphEvent> = Vec::with_capacity(blocks.len());
@@ -49,7 +48,11 @@ pub(super) fn paragraph_events(blocks: Vec<DocxBlock>) -> Vec<ParagraphEvent> {
             DocxBlockKind::Table => None,
         };
         let is_heading = heading_level.is_some();
-        let is_list = matches!(block.kind, DocxBlockKind::Paragraph) && block.is_list;
+        // A paragraph holding only a picture is no list item: the structured
+        // document has just the picture, and both sides must agree.
+        let is_list = matches!(block.kind, DocxBlockKind::Paragraph)
+            && block.is_list
+            && !block.text.trim().is_empty();
         let is_table = matches!(block.kind, DocxBlockKind::Table);
 
         let (text, signal) = match block.kind {
@@ -80,7 +83,7 @@ pub(super) fn paragraph_events(blocks: Vec<DocxBlock>) -> Vec<ParagraphEvent> {
             }
         };
 
-        if text.len() >= MIN_PARAGRAPH_CHARS {
+        if !text.trim().is_empty() {
             events.push(ParagraphEvent {
                 text,
                 signal,
@@ -92,7 +95,7 @@ pub(super) fn paragraph_events(blocks: Vec<DocxBlock>) -> Vec<ParagraphEvent> {
                 json_id: block.json_id,
             });
         } else if !matches!(signal, PageBreakSignal::None) {
-            // Paragraph is too short to emit, but it carries a page-break
+            // Paragraph has nothing to emit, but it carries a page-break
             // signal that downstream consumers (page_aware) must not lose.
             // Promote the signal onto the most recent emitted event so it
             // still triggers a boundary at the right document position.
@@ -109,7 +112,7 @@ pub(super) fn paragraph_events(blocks: Vec<DocxBlock>) -> Vec<ParagraphEvent> {
 
 /// Mixed stream item returned by [`parse_docx_paragraph_events_with_images`].
 /// Text paragraphs are wrapped in `Para`; image blocks become `Image`
-/// regardless of their alt-text length (the length filter applies only to text).
+/// regardless of their alt text.
 #[derive(Debug, Clone)]
 pub(super) enum ParaOrImage {
     Para(ParagraphEvent),
@@ -122,12 +125,10 @@ pub(super) enum ParaOrImage {
 
 /// Image-aware variant of [`paragraph_events`].
 ///
-/// Text paragraphs: identical filtering/normalization as the original
-/// (>= MIN_PARAGRAPH_CHARS). Page-break signal promotion for short text
-/// paragraphs also works the same.
+/// Text paragraphs: identical filtering/normalization as the original.
+/// Page-break signal promotion for empty paragraphs also works the same.
 ///
-/// Image blocks: always emitted as `ParaOrImage::Image` regardless of
-/// alt-text length. The signal is captured in the Image variant so that
+/// Image blocks: always emitted as `ParaOrImage::Image`. The signal is captured in the Image variant so that
 /// page_aware mode can detect page breaks on image-carrying paragraphs.
 pub(super) fn paragraph_events_with_images(blocks: Vec<DocxBlock>) -> Vec<ParaOrImage> {
     let mut items: Vec<ParaOrImage> = Vec::with_capacity(blocks.len());
@@ -140,7 +141,11 @@ pub(super) fn paragraph_events_with_images(blocks: Vec<DocxBlock>) -> Vec<ParaOr
             DocxBlockKind::Table => None,
         };
         let is_heading = heading_level.is_some();
-        let is_list = matches!(block.kind, DocxBlockKind::Paragraph) && block.is_list;
+        // A paragraph holding only a picture is no list item: the structured
+        // document has just the picture, and both sides must agree.
+        let is_list = matches!(block.kind, DocxBlockKind::Paragraph)
+            && block.is_list
+            && !block.text.trim().is_empty();
 
         let signal = if block.page_break {
             PageBreakSignal::Explicit
@@ -163,7 +168,7 @@ pub(super) fn paragraph_events_with_images(blocks: Vec<DocxBlock>) -> Vec<ParaOr
                     String::new()
                 };
 
-                if normalized.len() >= MIN_PARAGRAPH_CHARS {
+                if !normalized.trim().is_empty() {
                     items.push(ParaOrImage::Para(ParagraphEvent {
                         text: normalized,
                         signal,
@@ -206,7 +211,7 @@ pub(super) fn paragraph_events_with_images(blocks: Vec<DocxBlock>) -> Vec<ParaOr
             }
             DocxBlockKind::Table => {
                 let collapsed = collapse_whitespace(&block.text).trim().to_string();
-                if collapsed.len() >= MIN_PARAGRAPH_CHARS {
+                if !collapsed.is_empty() {
                     items.push(ParaOrImage::Para(ParagraphEvent {
                         text: collapsed,
                         signal: PageBreakSignal::None,
@@ -265,8 +270,7 @@ pub(super) type Walk = (
 
 fn parse_docx_blocks_with(bytes: &[u8], rich: bool) -> Result<Walk, String> {
     let cursor = Cursor::new(bytes);
-    let mut archive =
-        ZipArchive::new(cursor).map_err(|e| format!("DOCX is not a valid zip archive: {e}"))?;
+    let mut archive = crate::formats::zip_limits::open(cursor, "DOCX is not a valid zip archive")?;
     // The JSON reads list markers; the plain walk is only ever reached here
     // by callers that do not.
     blocks_from_archive(&mut archive, rich, rich)
@@ -299,13 +303,14 @@ pub(super) fn blocks_from_archive<R: std::io::Read + std::io::Seek>(
     };
     drop(document_xml_file);
     let blocks = resolve_alt_chunks(archive, &main_part, blocks);
+    let blocks = resolve_charts(archive, &main_part, blocks);
     let styles = super::styles::read(archive);
-    let blocks = apply_styles(blocks, &styles);
-    if !numbered {
-        return Ok((blocks, pager, sections));
+    let mut blocks = join_heading_lines(apply_styles(blocks, &styles));
+    if numbered {
+        let numbering = read_numbering(archive);
+        blocks = number_paragraphs(blocks, &numbering);
     }
-    let numbering = read_numbering(archive);
-    Ok((number_paragraphs(blocks, &numbering), pager, sections))
+    Ok((blocks, pager, sections))
 }
 
 pub(super) fn read_numbering<R: std::io::Read + std::io::Seek>(
@@ -403,7 +408,126 @@ fn apply_styles(mut blocks: Vec<DocxBlock>, styles: &super::styles::Styles) -> V
             }
         }
     }
+    // Likewise for numbering written on the paragraph itself (`w:numPr`): a
+    // heading stays a heading, never a list item.
+    for b in blocks.iter_mut().filter(|b| b.is_list) {
+        b.is_list = docx_heading_level(b.heading_style.as_deref(), b.outline_level).is_none();
+    }
     blocks
+}
+
+/// A line break inside a heading does not make a second heading: its lines
+/// are one heading's text, a space between them.
+pub(super) fn join_heading_lines(blocks: Vec<DocxBlock>) -> Vec<DocxBlock> {
+    let mut out: Vec<DocxBlock> = Vec::with_capacity(blocks.len());
+    for b in blocks {
+        let heading = b.continuation
+            && docx_heading_level(b.heading_style.as_deref(), b.outline_level).is_some();
+        match out.last_mut().filter(|_| heading) {
+            Some(head) => super::notes::join_line(head, b),
+            None => out.push(b),
+        }
+    }
+    out
+}
+
+/// The main part's folder and its `Id -> Target` relationships, which are
+/// part-relative: `word/document.xml` -> `word/_rels/document.xml.rels`.
+fn part_rels<R: std::io::Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    main_part: &str,
+) -> (String, std::collections::HashMap<String, String>) {
+    let (dir, file) = main_part.rsplit_once('/').unwrap_or(("", main_part));
+    let rels_path = if dir.is_empty() {
+        format!("_rels/{file}.rels")
+    } else {
+        format!("{dir}/_rels/{file}.rels")
+    };
+    let rels = super::images_rels::parse_rels_targets(archive, &rels_path);
+    (dir.to_string(), rels)
+}
+
+/// Cap on one chart part, and on the text all charts of a document may add: a
+/// document can point at one large chart any number of times.
+const MAX_CHART_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Fill each chart block from its `word/charts/chartN.xml`. A chart with no
+/// readable cached data is dropped, leaving its paragraph the placeholder every
+/// drawing without a picture gets; a chart that is read replaces that one.
+fn resolve_charts<R: std::io::Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    main_part: &str,
+    blocks: Vec<DocxBlock>,
+) -> Vec<DocxBlock> {
+    use crate::document::{Cell, Row};
+    use crate::formats::pptx::chart;
+    if !blocks.iter().any(|b| b.chart.is_some()) {
+        return blocks;
+    }
+    let (dir, rels) = part_rels(archive, main_part);
+    let mut read = std::collections::HashMap::new();
+    let mut budget = MAX_CHART_BYTES as usize;
+    let mut paragraph = 0;
+    let mut out: Vec<DocxBlock> = Vec::with_capacity(blocks.len());
+    for mut block in blocks {
+        let Some(c) = block.chart.as_mut() else {
+            if !block.continuation {
+                paragraph = out.len();
+            }
+            out.push(block);
+            continue;
+        };
+        let (title, rows) = read.entry(c.rid.clone()).or_insert_with(|| {
+            let data = rels.get(&c.rid).and_then(|target| {
+                let path = crate::formats::pptx::common::resolve_relative_path(&dir, target);
+                read_capped(archive, &path, MAX_CHART_BYTES)
+            });
+            let Some(data) = data else {
+                return (None, Vec::new());
+            };
+            let rows: Vec<Row> = chart::parse_chart_xml(&data)
+                .into_iter()
+                .enumerate()
+                .map(|(r, cells)| Row {
+                    before: 0,
+                    cells: cells
+                        .into_iter()
+                        .map(|text| Cell {
+                            text,
+                            kind: None,
+                            colspan: 1,
+                            rowspan: 1,
+                            blocks: Vec::new(),
+                        })
+                        .collect(),
+                    header: r == 0,
+                })
+                .collect();
+            (chart::parse_chart_title(&data), rows)
+        });
+        if rows.is_empty() {
+            continue;
+        }
+        let text = super::lower_table::chart_text(c.alt.as_deref(), title.as_deref(), rows);
+        let Some(left) = budget.checked_sub(text.len()) else {
+            continue;
+        };
+        budget = left;
+        c.title = title.clone();
+        c.rows = rows.clone();
+        if c.in_paragraph {
+            if let Some(p) = out.get_mut(paragraph) {
+                c.ends_section = p.section_break;
+                p.drawings = p.drawings.saturating_sub(1);
+                if p.drawings == 0 && p.images.is_empty() {
+                    p.has_drawing = false;
+                }
+            }
+        }
+        block.text = text;
+        out.push(block);
+    }
+    out
 }
 
 /// Cap on one imported altChunk part, matching `MAX_DOCX_AUX_XML_BYTES`.
@@ -428,17 +552,7 @@ fn resolve_alt_chunks<R: std::io::Read + std::io::Seek>(
     if !blocks.iter().any(|b| b.alt_chunk_rid.is_some()) {
         return blocks;
     }
-    // Relationships are part-relative: `word/document.xml` -> `word/_rels/document.xml.rels`.
-    let (dir, file) = match main_part.rsplit_once('/') {
-        Some((d, f)) => (d.to_string(), f.to_string()),
-        None => (String::new(), main_part.to_string()),
-    };
-    let rels_path = if dir.is_empty() {
-        format!("_rels/{file}.rels")
-    } else {
-        format!("{dir}/_rels/{file}.rels")
-    };
-    let rels = super::images_rels::parse_rels_targets(archive, &rels_path);
+    let (dir, rels) = part_rels(archive, main_part);
 
     let mut out = Vec::with_capacity(blocks.len());
     for block in blocks {

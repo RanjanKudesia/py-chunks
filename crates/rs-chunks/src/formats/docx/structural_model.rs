@@ -1,6 +1,9 @@
 //! Constants, element model and document parsing for the DOCX
 //! structural/default mode.
 
+use std::collections::HashSet;
+
+use crate::shared::{repeated, MAX_REPEATED_BYTES};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -49,13 +52,8 @@ fn is_complete_sentence(text: &str) -> bool {
 /// a long paragraph or image-caption block.
 pub(super) const SEMANTIC_SPLIT_MAX_BYTES: usize = 900;
 
-/// Target size (in bytes) for one chunk when aggregating short disconnected
-/// paragraphs via `recursive_char_chunks`.
+/// Most characters in one chunk of aggregated short disconnected paragraphs.
 pub(super) const SHORT_AGGREGATE_CHUNK_SIZE: usize = 700;
-
-/// Character overlap between successive `recursive_char_chunks` outputs when
-/// aggregating short disconnected paragraphs.
-pub(super) const SHORT_AGGREGATE_CHUNK_OVERLAP: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ContentType {
@@ -65,7 +63,6 @@ pub(super) enum ContentType {
     Table,
     MixedContent,
     CodeBlock,
-    FootnoteCaption,
     Image,
     LongSingleParagraph,
     ShortDisconnectedParagraph,
@@ -129,7 +126,6 @@ impl ContentType {
             ContentType::Table => "table",
             ContentType::MixedContent => "mixed_content",
             ContentType::CodeBlock => "code_block",
-            ContentType::FootnoteCaption => "footnote_caption",
             ContentType::Image => "image",
             ContentType::LongSingleParagraph => "long_single_paragraph",
             ContentType::ShortDisconnectedParagraph => "short_disconnected_paragraph",
@@ -139,20 +135,33 @@ impl ContentType {
 }
 
 pub(super) fn document_from_source(src: super::source::Source) -> DocParseResult {
-    let super::source::Source {
-        blocks,
-        pagination,
-        aux,
-    } = src;
-    let layout = pagination.as_ref().is_some_and(|p| p.basis == "layout");
+    let super::source::Source { blocks, aux, .. } = src;
     // Pictures placed in the body, as the JSON counts its image blocks.
     // (Was: every file under word/media/, unused ones included.)
     let image_count: u32 = blocks.iter().map(|b| b.pictures).sum();
-    let mut elements = lower_blocks_to_elements(blocks, layout);
+    let mut elements = lower_blocks_to_elements(blocks);
     let footnote_map = aux.footnotes;
     let endnote_map = aux.endnotes;
+    // A note's text is copied into the metadata of every chunk that refers to
+    // it: past the first, the copies come out of the table cells' allowance.
+    let (mut budget, mut seen) = (MAX_REPEATED_BYTES, HashSet::new());
+    for element in &mut elements {
+        for (map, refs) in [
+            (&footnote_map, &mut element.footnote_refs),
+            (&endnote_map, &mut element.endnote_refs),
+        ] {
+            refs.retain(|id| {
+                map.get(id).is_none_or(|text| {
+                    seen.insert(text.as_ptr()) || repeated(text, &mut budget).is_some()
+                })
+            });
+        }
+    }
+    // The running header and footer are in every chunk's metadata.
+    let header_text = aux.header_text.map(cut_running);
+    let footer_text = aux.footer_text.map(cut_running);
 
-    if let Some(header_text) = aux.header_text.clone().filter(|x| !x.trim().is_empty()) {
+    if let Some(header_text) = header_text.clone().filter(|x| !x.trim().is_empty()) {
         elements.push(DocumentElement {
             content_type: ContentType::HeaderFooter,
             text: header_text,
@@ -166,7 +175,7 @@ pub(super) fn document_from_source(src: super::source::Source) -> DocParseResult
         });
     }
 
-    if let Some(footer_text) = aux.footer_text.clone().filter(|x| !x.trim().is_empty()) {
+    if let Some(footer_text) = footer_text.clone().filter(|x| !x.trim().is_empty()) {
         elements.push(DocumentElement {
             content_type: ContentType::HeaderFooter,
             text: footer_text,
@@ -181,8 +190,8 @@ pub(super) fn document_from_source(src: super::source::Source) -> DocParseResult
     }
 
     let doc_metadata = json!({
-        "header_text": aux.header_text,
-        "footer_text": aux.footer_text,
+        "header_text": header_text,
+        "footer_text": footer_text,
         "image_count": image_count,
     });
 
@@ -194,22 +203,27 @@ pub(super) fn document_from_source(src: super::source::Source) -> DocParseResult
     }
 }
 
-/// `layout`: Word saved its layout, so each block's page is the estimate
-/// `rich::Pager` made from Word's own page markers (a block with no content
-/// of its own takes the page before it). Otherwise — forced breaks only, or
-/// no page signal at all — pages are counted as they always were: one more
-/// after any block carrying a page, section or rendered break.
-fn lower_blocks_to_elements(raw: Vec<DocxBlock>, layout: bool) -> Vec<DocumentElement> {
+/// Far longer than any header that is printed on a page.
+const MAX_RUNNING_BYTES: usize = 16 << 10;
+
+fn cut_running(mut text: String) -> String {
+    let mut end = text.len().min(MAX_RUNNING_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text
+}
+
+/// Each element is on its block's page (`rich::Pager` with a saved layout,
+/// else `page_estimate`); a block without one takes the page before it.
+fn lower_blocks_to_elements(raw: Vec<DocxBlock>) -> Vec<DocumentElement> {
     let mut out: Vec<DocumentElement> = Vec::with_capacity(raw.len());
     let mut current_page: usize = 1;
 
     for block in raw {
-        if layout {
-            current_page = block.page.map_or(current_page, |p| p as usize);
-        }
+        current_page = block.page.map_or(current_page, |p| p as usize);
         let block_page = current_page;
-        let triggers_page_break =
-            block.page_break || block.section_break || block.rendered_page_break;
 
         match block.kind {
             DocxBlockKind::Table => {
@@ -250,13 +264,20 @@ fn lower_blocks_to_elements(raw: Vec<DocxBlock>, layout: bool) -> Vec<DocumentEl
                 let has_text = !text.is_empty();
                 let heading_level =
                     docx_heading_level(block.heading_style.as_deref(), block.outline_level);
-                let content_type = classify_paragraph_content(
-                    &text,
-                    block.heading_style.as_deref(),
-                    heading_level,
-                    block.is_list,
-                    block.has_drawing,
-                );
+                // With no words, a drawing is all there is, whatever the
+                // paragraph's style or numbering: as a list item or heading
+                // with empty text it was dropped, placeholder and all.
+                let content_type = if !has_text && block.has_drawing {
+                    ContentType::Image
+                } else {
+                    classify_paragraph_content(
+                        &text,
+                        block.heading_style.as_deref(),
+                        heading_level,
+                        block.is_list,
+                        block.has_drawing,
+                    )
+                };
 
                 if has_text || matches!(content_type, ContentType::Image) {
                     let normalized = super::common::text_with_image_marker(
@@ -308,10 +329,6 @@ fn lower_blocks_to_elements(raw: Vec<DocxBlock>, layout: bool) -> Vec<DocumentEl
                 }
             }
         }
-
-        if triggers_page_break && !layout {
-            current_page += 1;
-        }
     }
 
     out
@@ -325,10 +342,6 @@ fn classify_paragraph_content(
     has_drawing: bool,
 ) -> ContentType {
     let style_lc = style_val.map(|s| s.to_ascii_lowercase());
-    let is_caption = style_lc
-        .as_deref()
-        .map(|s| s.contains("caption"))
-        .unwrap_or(false);
     let is_code = style_lc
         .as_deref()
         .map(|s| s.contains("code"))
@@ -337,8 +350,6 @@ fn classify_paragraph_content(
 
     if heading_level.is_some() {
         ContentType::HeadingSection
-    } else if is_caption {
-        ContentType::FootnoteCaption
     } else if is_list {
         ContentType::BulletNumberedList
     } else if is_code {

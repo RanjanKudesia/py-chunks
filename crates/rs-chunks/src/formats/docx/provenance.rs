@@ -40,6 +40,16 @@ impl DocxBlock {
         self.image_ids.get(k).copied().unwrap_or(self.json_id)
     }
 
+    /// The `drawing` block a paragraph has in the JSON, if it has one; `true`
+    /// for a bare shape.
+    pub(super) fn drawing_block(&self) -> Option<bool> {
+        if self.has_drawing {
+            (self.images.is_empty() || self.object.is_some()).then_some(false)
+        } else {
+            (self.shape && self.images.is_empty()).then_some(true)
+        }
+    }
+
     /// For the block's text, marker line included (`text_with_image_marker`).
     pub(super) fn prov(&self) -> Prov {
         let marked = self.kind == DocxBlockKind::Paragraph
@@ -81,7 +91,11 @@ pub(super) fn assign_ids(blocks: &mut [DocxBlock], mut ordered: impl FnMut(&Docx
         let list = &mut lists[b.in_text_box as usize];
         let paragraph = b.kind == DocxBlockKind::Paragraph;
         let mut own = first;
-        if !paragraph {
+        if let Some(c) = &b.chart {
+            // The drawing, its title paragraph and its table.
+            next += 2 + c.title.is_some() as usize;
+            *list = None;
+        } else if !paragraph {
             // A table reserves an id for everything it could nest.
             next += 1 + (b.pictures + b.nested_tables) as usize;
             *list = None;
@@ -105,8 +119,10 @@ pub(super) fn assign_ids(blocks: &mut [DocxBlock], mut ordered: impl FnMut(&Docx
         // Pictures (or the drawing without one), then breaks.
         let media = match paragraph {
             false => 0,
-            true if b.images.is_empty() => b.has_drawing as usize,
-            true => b.images.len(),
+            true => {
+                let drawing = b.drawing_block().is_some();
+                b.images.len() + drawing as usize
+            }
         };
         let image_ids: Vec<usize> = if b.in_text_box {
             Vec::new()

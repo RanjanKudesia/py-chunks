@@ -2,10 +2,6 @@
 
 // ─── Unified DOCX paragraph parser ──────────────────────────────────────────
 
-/// Minimum paragraph length (in bytes) for flat-paragraph consumers. Mirrors
-/// the previous per-file constant.
-pub(super) const MIN_PARAGRAPH_CHARS: usize = 10;
-
 /// Per-paragraph page-break signal produced by [`parse_docx_paragraph_events`].
 /// `Explicit` indicates a `<w:br w:type="page"/>`, `Section` a `<w:sectPr>`
 /// boundary, `Rendered` a `<w:lastRenderedPageBreak/>` hint left by Word
@@ -37,7 +33,7 @@ pub(super) struct ParagraphEvent {
 
 /// A single logical paragraph emitted by [`parse_docx_indexed_paragraphs`].
 /// `index` reflects the position in the document's stream of accepted
-/// paragraphs (i.e. it skips paragraphs below `MIN_PARAGRAPH_CHARS`).
+/// paragraphs (i.e. it skips whitespace-only ones).
 #[derive(Debug, Clone)]
 pub(super) struct IndexedParagraph {
     pub index: usize,
@@ -118,7 +114,7 @@ pub(super) enum DocxBlockKind {
 }
 
 /// A raw block emitted by the canonical DOCX walker. Every consumer-specific
-/// normalization (whitespace collapsing, length filtering, image placeholder,
+/// normalization (whitespace collapsing, image placeholder,
 /// list-item prefixing, heading detection, …) is applied by callers on top of
 /// this stream.
 ///
@@ -170,6 +166,8 @@ pub(super) struct DocxBlock {
     /// Same as `footnote_refs` but for `<w:endnoteReference>` →
     /// `word/endnotes.xml`.
     pub endnote_refs: Vec<String>,
+    /// Where in the text those references sit (see `notes`).
+    pub notes: Option<Box<super::notes::Noted>>,
     /// `<w:numId w:val="N"/>` from `<w:numPr>`. Used by `to_markdown` to look
     /// up the list format (ordered vs bullet) in `word/numbering.xml`.
     /// `None` for non-list paragraphs and table blocks.
@@ -200,8 +198,8 @@ pub(super) struct DocxBlock {
     /// (`block_api::number_paragraphs`). Markdown, semantic chunks and the
     /// JSON all read it, so their numbers cannot disagree.
     pub number: Option<ListNumber>,
-    /// Estimated page of the block's first content (`rich::Pager`), when the
-    /// document has any page information. Chunk page numbers and the JSON's
+    /// Estimated page of the block's first content: `rich::Pager` with a saved
+    /// layout, else `page_estimate`. Chunk page numbers and the JSON's
     /// `location.page` both read it.
     pub page: Option<u32>,
     /// Pictures placed in this block, counted as the JSON counts its `image`
@@ -221,4 +219,67 @@ pub(super) struct DocxBlock {
     /// Boxed and `None` unless requested: inline, it grew every block by ~200
     /// bytes, and every move and clone of a block paid for it.
     pub rich: Option<Box<super::rich::Rich>>,
+    /// Set on the block that stands for one chart: a `Table` block following
+    /// the paragraph or table that holds the chart.
+    pub chart: Option<Box<Chart>>,
+    /// ProgID of the paragraph's embedded object (`o:OLEObject/@ProgID`).
+    pub object: Option<String>,
+    /// `<w:drawing>` and `<w:object>` elements in the paragraph.
+    pub drawings: u32,
+    /// Holds a drawing that shows nothing (a bare shape): no placeholder, but
+    /// the JSON keeps its `drawing` block.
+    pub shape: bool,
+}
+
+/// A chart referenced by a `<c:chart r:id>`; `block_api::resolve_charts` fills
+/// `title` and `rows` from its part, or drops the block when it has no data.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Chart {
+    pub rid: String,
+    /// The holder is a paragraph (the block before this one), not a table.
+    pub in_paragraph: bool,
+    /// That paragraph also ends its section.
+    pub ends_section: bool,
+    pub alt: Option<String>,
+    pub title: Option<String>,
+    pub rows: Vec<crate::document::Row>,
+}
+
+impl DocxBlock {
+    pub(super) fn empty(kind: DocxBlockKind, page: Option<u32>) -> DocxBlock {
+        DocxBlock {
+            kind,
+            text: String::new(),
+            has_drawing: false,
+            is_list: false,
+            list_level: 0,
+            heading_style: None,
+            outline_level: None,
+            page_break: false,
+            section_break: false,
+            rendered_page_break: false,
+            image_alt: None,
+            image_rid: None,
+            images: Vec::new(),
+            footnote_refs: Vec::new(),
+            endnote_refs: Vec::new(),
+            notes: None,
+            num_id: None,
+            hyperlinks: Vec::new(),
+            alt_chunk_rid: None,
+            continuation: false,
+            number: None,
+            page,
+            pictures: 0,
+            nested_tables: 0,
+            in_text_box: false,
+            json_id: 0,
+            image_ids: Vec::new(),
+            rich: None,
+            chart: None,
+            object: None,
+            drawings: 0,
+            shape: false,
+        }
+    }
 }

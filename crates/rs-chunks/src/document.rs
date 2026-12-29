@@ -31,7 +31,7 @@ fn schema_of<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 
 fn basis_of<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let s = String::deserialize(d)?;
-    if ["layout", "breaks", "physical"].contains(&s.as_str()) {
+    if ["layout", "breaks", "physical", "estimated"].contains(&s.as_str()) {
         Ok(s)
     } else {
         Err(serde::de::Error::custom(format!(
@@ -43,6 +43,10 @@ fn basis_of<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 fn is_false(b: &bool) -> bool {
     !*b
 }
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 fn is_one(n: &u32) -> bool {
     *n == 1
 }
@@ -112,7 +116,8 @@ pub struct Metadata {
 pub struct Pagination {
     /// `layout`: the producing application's saved layout (Word's
     /// `lastRenderedPageBreak`). `breaks`: only page breaks the author forced.
-    /// `physical`: the format has real pages (PDF).
+    /// `physical`: the format has real pages (PDF). `estimated`: no saved
+    /// layout, so pages are estimated from breaks and paragraph counts.
     #[serde(deserialize_with = "basis_of")]
     pub basis: String,
     /// Page count under that basis.
@@ -151,6 +156,16 @@ pub struct Location {
     /// The record of a JSON / JSON Lines file the block came from, from 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record: Option<u32>,
+    /// The first line of a `.txt` or `.md` file the block was read from,
+    /// from 1. Lines are those of the whole file once decoded (front matter
+    /// and blank lines count): CR LF, LF and a lone CR each end one line;
+    /// nothing else does, a form feed included. Informational: chunking and
+    /// rendering ignore it, so an edited document may carry a stale one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// The block's last line, inclusive; absent when it is `line`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_end: Option<u32>,
 }
 
 impl Location {
@@ -184,6 +199,10 @@ pub struct Span {
     /// Field this run is the displayed result of (PAGE, TOC, REF, DATE, …).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
+    /// The phonetic reading printed above `text` (Japanese furigana, Chinese
+    /// pinyin). Not part of the block's text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ruby: Option<String>,
 }
 
 impl Span {
@@ -226,6 +245,10 @@ pub struct Common {
     pub heading_path: Vec<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
+    /// HTML and EPUB only: `header`, `navigation`, `footer` or `sidebar` when
+    /// the block is in that part of the page and not in its content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
     #[serde(skip_serializing_if = "Location::is_empty")]
     pub location: Location,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -246,6 +269,14 @@ pub struct Common {
     /// the file is (`chunk_document`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paragraph: Option<usize>,
+    /// Only on a block nested in [`Cell::blocks`] that is not after all of the
+    /// cell's text: the number of lines of `Cell::text` that come before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_line: Option<u32>,
+    /// Only on the first picture (`image` or `drawing`) of a heading that has
+    /// no text, so no `heading` block of its own: that heading's level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heading_level: Option<u32>,
     /// The block as written in a Markdown or plain-text file: the file's text
     /// from where the block starts to where the next one starts. Joined in
     /// order, the sources are the file's body. When present it is what
@@ -274,6 +305,10 @@ pub struct Cell {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Row {
+    /// Grid columns the row skips ahead of its first cell (DOCX
+    /// `w:gridBefore`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub before: u32,
     pub cells: Vec<Cell>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub header: bool,
@@ -337,10 +372,18 @@ pub enum Block {
         common: Common,
         #[serde(skip_serializing_if = "Option::is_none")]
         alt: Option<String>,
+        /// ProgID of the embedded object the drawing stands for
+        /// ("Excel.Sheet.12"). The object's own file is not read.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        object: Option<String>,
         /// What the drawing holds as content: a chart's data table,
         /// SmartArt's text.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         blocks: Vec<Block>,
+        /// A bare shape: no picture, content or description, so Markdown and
+        /// chunks show no placeholder for it.
+        #[serde(default, skip_serializing_if = "is_false")]
+        shape: bool,
     },
     Code {
         #[serde(flatten)]
@@ -405,6 +448,9 @@ pub struct Note {
     /// Block that references this note, when it could be resolved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block: Option<usize>,
+    /// Where in that block's text the reference sits, in characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -426,6 +472,23 @@ pub struct Comment {
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub resolved: bool,
+}
+
+/// A tracked change. The document is the accepted view: inserted and moved-in
+/// text is in the blocks too, deleted and moved-away text is only here.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Revision {
+    /// `inserted`, `deleted`, `moved_from` or `moved_to`.
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    pub text: String,
+    /// Block the change sits in; absent when nothing is left of it there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<usize>,
 }
 
 /// A running header or footer. `kind` is `default`, `first` or `even`.
@@ -510,6 +573,15 @@ pub struct Sheet {
     /// A1-style ranges set as the print area.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub print_areas: Vec<String>,
+    /// `"hidden"` or `"very_hidden"` when the sheet is not shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<String>,
+    /// Hidden or filtered-out rows, numbered from 1: `"3"`, `"5:9"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_rows: Vec<String>,
+    /// Hidden columns by letter: `"B"`, `"D:F"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_columns: Vec<String>,
 }
 
 /// A slide's own facts: what belongs to the slide rather than to a block.
@@ -538,6 +610,9 @@ pub struct Annotations {
     pub endnotes: Vec<Note>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<Comment>,
+    /// Tracked insertions and deletions, in document order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<Revision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<HeaderFooter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -561,6 +636,7 @@ impl Annotations {
         self.footnotes.is_empty()
             && self.endnotes.is_empty()
             && self.comments.is_empty()
+            && self.revisions.is_empty()
             && self.headers.is_empty()
             && self.footers.is_empty()
             && self.slides.is_empty()
