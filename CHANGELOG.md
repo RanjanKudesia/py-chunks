@@ -18,9 +18,10 @@ Page keys and chunk text change in some formats, so re-index your documents.
   break is explicit or the page is estimated.
 - OpenDocument text and RTF chunks carry `page_start` and `page_end` when the
   file marks its page breaks. They have no `page_number`.
-- `fit_tokens` therefore no longer merges Word chunks from different pages by
-  default. For OpenDocument text and RTF, add `page_start` to `boundary_keys` to get
-  the same.
+- `fit_tokens` therefore no longer merges Word chunks from different pages
+  by default. OpenDocument text and RTF chunks still merge across pages, and
+  the merged chunk's `page_end` names the last one; add `page_start` to
+  `boundary_keys` to keep them apart.
 
 ### Changed
 
@@ -62,6 +63,9 @@ Page keys and chunk text change in some formats, so re-index your documents.
 
 ### Fixed
 
+- `fit_tokens`: with `merge_metadata` `"first"`, the `page_end` of a merged
+  chunk names the last page it reaches, not the first chunk's. PDF chunks
+  had this wrong range in 0.8.0.
 - `fit_tokens(overlap=1.0)` means one token, as in js-chunks, not the whole
   budget.
 
