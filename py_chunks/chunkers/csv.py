@@ -11,8 +11,8 @@ from .._args import checked
 _CSV_MODES = {"row", "default", "sliding_window", "page_aware"}
 # "auto" detects the encoding the way the `.txt` path always has (UTF-8 strictly
 # first, then UTF-8-BOM / UTF-16 LE+BE / Windows-1252). It is the default because
-# the same latin-1 bytes decoded fine as `.txt` and raised as `.csv`
-# (TECH_DEBT C4). UTF-8 is tried first, so any file that already decoded keeps
+# the same latin-1 bytes decoded fine as `.txt` and raised as `.csv`.
+# UTF-8 is tried first, so any file that already decoded keeps
 # byte-identical output — detection only runs where the old code errored.
 _CSV_ENCODINGS = {"auto", "utf-8", "utf-8-bom", "latin-1", "windows-1252"}
 _CSV_SUFFIXES = (".csv", ".tsv")

@@ -2,7 +2,7 @@
 
 The budget test is the release's reason to exist: fit_tokens advertised
 "0 chunks over budget" and silently broke it on any whitespace-free run,
-because the split ladder bottomed out at str.split() (gap review G-A).
+because the split ladder bottomed out at str.split().
 """
 import pytest
 

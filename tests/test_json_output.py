@@ -85,12 +85,12 @@ def _outcome(f, *a, **k):
         return f(*a, **k)
     except Exception as e:  # pylint: disable=broad-except
         return (type(e).__name__, str(e))
-# G38: PDF `default` ranks headings per page on the file path, document-wide
+# PDF `default` ranks headings per page on the file path, document-wide
 # from the JSON; these are the files where the two rankings disagree.
-G38_PDF_DEFAULT = {"arxiv_1301.3781_word2vec.pdf", "arxiv_1406.2661_gan.pdf", "arxiv_1409.1556_vgg.pdf", "arxiv_1412.6980_adam.pdf", "arxiv_1502.03167_batchnorm.pdf", "arxiv_1506.02640_yolo.pdf", "arxiv_1512.00567_inception.pdf", "arxiv_1512.03385_resnet.pdf", "arxiv_1608.06993_densenet.pdf", "arxiv_1706.03762_attention.pdf", "arxiv_1810.04805_bert.pdf", "arxiv_2005.14165_gpt3.pdf", "crs_if12215.pdf", "crs_r43434_legislative_research.pdf", "federalregister_2020-17221.pdf", "irs_f1040nr.pdf", "irs_i1040nr.pdf", "nasa_sti_open_api_documentation.pdf", "pdfjs_TAMReview.pdf", "pdfjs_comments.pdf", "pdfjs_freeculture.pdf", "pdfjs_highlights.pdf", "sample-pdf.pdf"}
+RANKED_PER_PAGE_PDFS = {"arxiv_1301.3781_word2vec.pdf", "arxiv_1406.2661_gan.pdf", "arxiv_1409.1556_vgg.pdf", "arxiv_1412.6980_adam.pdf", "arxiv_1502.03167_batchnorm.pdf", "arxiv_1506.02640_yolo.pdf", "arxiv_1512.00567_inception.pdf", "arxiv_1512.03385_resnet.pdf", "arxiv_1608.06993_densenet.pdf", "arxiv_1706.03762_attention.pdf", "arxiv_1810.04805_bert.pdf", "arxiv_2005.14165_gpt3.pdf", "crs_if12215.pdf", "crs_r43434_legislative_research.pdf", "federalregister_2020-17221.pdf", "irs_f1040nr.pdf", "irs_i1040nr.pdf", "nasa_sti_open_api_documentation.pdf", "pdfjs_TAMReview.pdf", "pdfjs_comments.pdf", "pdfjs_freeculture.pdf", "pdfjs_highlights.pdf", "sample-pdf.pdf"}
 # Same list as rs-chunks/tests/json_invariant.rs.
 KNOWN = {("txt/edge_whitespace_only.txt", "markdown")} | {
-    (f"pdf/{n}", "default") for n in G38_PDF_DEFAULT
+    (f"pdf/{n}", "default") for n in RANKED_PER_PAGE_PDFS
 }
 
 

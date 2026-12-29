@@ -1,4 +1,4 @@
-"""Tests for `fit_tokens` — the token-budget layer (TECH_DEBT C1).
+"""Tests for `fit_tokens` — the token-budget layer.
 
 The guarantee under test:
 **no chunk exceeds the budget**. The thing that must NOT be traded away for it is

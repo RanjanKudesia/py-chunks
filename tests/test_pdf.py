@@ -176,7 +176,7 @@ def test_pdf_table_content_survives_in_default_and_structural(table_pdf: Path):
     # The fixture draws pipe-delimited *text*, not a laid-out table: there are no
     # column gaps to recover, only literal `|` characters. The engine keeps the
     # rows verbatim; formal `table` classification needs a delimiter row, which
-    # this content does not have (see TECH_DEBT #29).
+    # this content does not have.
     for mode in ("default", "structural"):
         chunks, _ = chunk_pdf(str(table_pdf), mode=mode)
         stream_chunks = list(stream_chunk_pdf(str(table_pdf), mode=mode))
@@ -269,7 +269,7 @@ def test_scanned_pdf_raises_instead_of_emitting_empty_code_blocks():
     This asserted the opposite — that a scanned PDF "yields (mostly empty)
     chunks ... no crash". What it actually yielded was one ```text fence per
     page, typed `code_block`: 100 chunks of pure noise from a 100-page file
-    (defect #56). It also contradicted the published error-handling docs, which
+    It also contradicted the published error-handling docs, which
     say a text-less PDF raises. The engine now matches the docs.
     """
     if not SCANNED_PDF.exists():

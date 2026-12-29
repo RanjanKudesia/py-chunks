@@ -98,7 +98,7 @@ def test_legacy_heading_and_malformed_output_no_crash():
 def test_image_only_notebook_surfaces_its_image_references():
     """A notebook of only image references must not come back empty.
 
-    This asserted `chunks == []` — the behaviour tracked as defect #42. The
+    This asserted `chunks == []` — which was a bug. The
     notebook's entire content is three image references (one Markdown, two raw
     <img>), and returning nothing for a valid file is total content loss, not a
     graceful empty case. Images now leave the same `[Image]` placeholder that

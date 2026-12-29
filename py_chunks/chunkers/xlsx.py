@@ -12,7 +12,7 @@ from .._args import checked
 # `"row" | "default"` and `get_chunks(..., mode="default")` has always worked on
 # spreadsheets. Omitting it here meant `chunk_xlsx(mode="default")` raised while
 # `get_chunks(mode="default")` succeeded on the same file, and the error message
-# then advertised a mode list the engine did not actually enforce (TECH_DEBT T8).
+# then advertised a mode list the engine did not actually enforce.
 # The docs already document it: chunking-modes/index.mdx lists "`row` (= `default`)".
 _XLSX_MODES = {"row", "default", "table", "sheet",
                "sliding_window", "page_aware", "semantic"}

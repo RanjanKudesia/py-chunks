@@ -25,7 +25,7 @@ ENCRYPTED = "calamine_pass_protected.xlsb"
 # Files that trigger an internal calamine panic — must degrade to a clean error.
 #
 # `calamine_issue_419.xlsb` was in this list until 2026-08-14. The calamine
-# 0.26 -> 0.35 upgrade (TECH_DEBT T12) FIXED the upstream bug this fixture was
+# 0.26 -> 0.35 upgrade FIXED the upstream bug this fixture was
 # named after: the file now parses cleanly and yields a chunk, so requiring it to
 # raise would pin the old defect as if it were the contract. It moved to
 # `NOW_PARSES` below, which asserts the improvement instead of asserting it away.
@@ -64,7 +64,7 @@ def test_calamine_panic_becomes_catchable_error(name):
 
 @pytest.mark.parametrize("name", NOW_PARSES)
 def test_previously_panicking_fixture_now_parses(name):
-    """Pins the TECH_DEBT T12 improvement: this file used to fail to open.
+    """Pins an upstream fix: this file used to fail to open.
 
     Under calamine 0.26 it raised; 0.35 fixed the upstream bug the fixture is
     named after. Asserting the new behaviour means a dependency downgrade shows

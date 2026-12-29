@@ -1,4 +1,4 @@
-"""Fit chunks to a token budget — the binding-level half of TECH_DEBT C1.
+"""Fit chunks to a token budget — the binding-level layer over the engine.
 
 Why this lives in Python and not in the engine
 ----------------------------------------------

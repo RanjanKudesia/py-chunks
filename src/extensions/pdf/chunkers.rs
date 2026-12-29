@@ -31,7 +31,7 @@ fn chunk_pdf_fast(py: Python<'_>, file_path: &str) -> PyResult<PyObject> {
 /// PDF needs its own entry point because `bind_format!`'s generated
 /// `chunk_pdf` passes `"default"` — correct for every other format, where the
 /// two modes *are* the same pipeline, and silently wrong for PDF now that they
-/// differ (TECH_DEBT #54). Without this, Python's `structural` would take the
+/// differ. Without this, Python's `structural` would take the
 /// fast path while Rust's and JavaScript's did not.
 #[pyfunction]
 fn chunk_pdf_structural(py: Python<'_>, file_path: &str) -> PyResult<PyObject> {

@@ -113,8 +113,8 @@ def txt_to_markdown(file_path: str) -> str:
     """Return the contents of a plain-text file as a Markdown string.
 
     Plain text has no inherent formatting, so the text is returned as-is — but
-    it is decoded by the engine, not read as UTF-8 here. Reading it here was
-    TECH_DEBT #75: `read_text(encoding="utf-8", errors="replace")` turned every
+    it is decoded by the engine, not read as UTF-8 here. Reading it here was a
+    bug: `read_text(encoding="utf-8", errors="replace")` turned every
     cp1252 byte into U+FFFD and every UTF-16 file into its bytes interleaved
     with NULs, while `get_chunks` on the same file was correct.
     """

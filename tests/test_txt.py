@@ -21,15 +21,15 @@ from py_chunks.chunkers.txt import chunk_txt, stream_chunk_txt
 
 TXT_DIR = Path(__file__).resolve().parents[2] / "test_files" / "txt"
 
-# Naming a fixed list of three files is why TECH_DEBT #30–33 went uncaught: the
+# Naming a fixed list of three files is why encoding and empty-input bugs went uncaught: the
 # encoding, line-ending and degenerate-input fixtures could sit in the corpus
 # without a single test ever opening them. Walk the directory instead, so a
-# fixture counts the moment it is added (#34).
+# fixture counts the moment it is added.
 ALL_TXT_FILES = sorted(TXT_DIR.glob("*.txt")) if TXT_DIR.exists() else []
 
 # Files that are *meant* to produce no chunks — an empty or whitespace-only
 # document parses fine and simply has nothing to chunk, so it returns `[]`
-# (TECH_DEBT T6; these used to raise). They are excluded from the sweeps that
+# (these used to raise). They are excluded from the sweeps that
 # assert non-empty output and asserted on directly in TestTxtDegenerateInputs.
 EMPTY_FIXTURES = {"edge_empty.txt", "edge_whitespace_only.txt"}
 CHUNKABLE_TXT_FILES = [p for p in ALL_TXT_FILES if p.name not in EMPTY_FIXTURES]
@@ -43,7 +43,7 @@ PROSE_TXT_FILES = [p for p in ALL_TXT_FILES if p.name in _PROSE_NAMES]
 if len(PROSE_TXT_FILES) != 3 or len(CHUNKABLE_TXT_FILES) < 10:
     pytest.skip(
         f"Expected the plain-text fixture corpus in {TXT_DIR} — the three prose "
-        "documents plus at least ten chunkable fixtures (TECH_DEBT #34)",
+        "documents plus at least ten chunkable fixtures",
         allow_module_level=True,
     )
 
@@ -401,11 +401,11 @@ class TestTxtValidation:
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# 9. THE EDGE-CASE CORPUS (TECH_DEBT #34)
+# 9. THE EDGE-CASE CORPUS
 #
 # The corpus used to be three hand-authored prose documents, so nothing
 # exercised an empty file, a lone line, a non-UTF-8 encoding, a Windows line
-# ending or a grapheme that must not be split. That is why #30–#33 shipped.
+# ending or a grapheme that must not be split. That is why bugs in all of these shipped.
 # These tests assert on the fixtures those defects would have failed.
 # ════════════════════════════════════════════════════════════════════════════
 
@@ -425,7 +425,7 @@ class TestTxtDegenerateInputs:
     This class used to assert the opposite ("must say so, not return an empty
     list"). That contract was inconsistent: docx/ppt/xlsx already returned `[]`
     for exactly this condition while txt/html/md raised, so whether "no content"
-    was an error depended on the file extension (TECH_DEBT T6). The contract is
+    was an error depended on the file extension. The contract is
     now one rule across every format:
 
       * parsed fine, nothing to chunk  -> `[]`
@@ -455,7 +455,7 @@ class TestTxtDegenerateInputs:
 class TestTxtEncodings:
     """Every fixture must decode as what it is — no replacement chars, no NULs.
 
-    #30/#31/#32 were all of this shape, and none of them had a fixture.
+    Several shipped bugs were of this shape, and none of them had a fixture.
     """
 
     @pytest.mark.parametrize("txt_path", ALL_TXT_FILES, ids=TXT_IDS)
@@ -531,7 +531,7 @@ class TestTxtRealWorldShapes:
 
 
 class TestTxtAllCapsHeuristic:
-    """TECH_DEBT #33 — measured, not assumed.
+    """The ALL-CAPS heading rule, measured, not assumed.
 
     Against the old three-document corpus the ALL-CAPS rule fired 55 times and
     was right every time, which is why narrowing it was refused. With real books
@@ -557,7 +557,7 @@ class TestTxtAllCapsHeuristic:
         )
 
     def test_machine_markers_are_not_headings(self):
-        """TECH_DEBT #33, fixed once #34's corpus made it reproducible.
+        """Fixed once the edge-case corpus made it reproducible.
 
         These were a strict xfail until the rule was narrowed; the xfail turning
         into an XPASS is what reported the fix.
@@ -580,7 +580,7 @@ class TestTxtAllCapsHeuristic:
     def test_the_narrowing_loses_no_genuine_heading(self):
         """The 28 real headings the corpus contains all still classify.
 
-        The admonition blocklist #33 originally proposed would have failed this:
+        The admonition blocklist first proposed would have failed this:
         in adversarial_allcaps.txt, WARNING/NOTE/CAUTION genuinely are headings.
         """
         found = self._headings("adversarial_allcaps.txt")

@@ -1406,8 +1406,8 @@ def test_real_xlsx_semantic_pre_sort_reduces_chunks(size):
     the 1,500-char semantic cap is emitted as several chunks that share one
     `group_index`. This assertion used to read `len(non_fallback) == 2`, which
     only held because the spreadsheet `semantic` path applied no size bound at
-    all and returned one unbounded chunk per category — the defect fixed in
-    TECH_DEBT T1 (a 2,946,106-char chunk on this very corpus). The grouping
+    all and returned one unbounded chunk per category — a bug since fixed (it
+    produced a 2,946,106-char chunk on this very corpus). The grouping
     behaviour under test is unchanged; only its expression is.
     """
     path = str(_REAL_FILES[size])
@@ -1423,7 +1423,7 @@ def test_real_xlsx_semantic_pre_sort_reduces_chunks(size):
     cat_values = [c["metadata"]["category_value"] for c in non_fallback]
     assert cat_values == sorted(cat_values), "Chunks must be in alphabetical order"
 
-    # The bound the T1 fix introduced: only an indivisible single row may exceed.
+    # The size bound: only an indivisible single row may exceed.
     oversized = [
         c
         for c in non_fallback

@@ -25,7 +25,6 @@ tests/dist/
 CLAUDE.md
 
 # Internal working docs — local only, never published.
-# Canonical tracker: ../TECH_DEBT.md (workspace root)
 /TECH_DEBT.md
 /CLAUDE.md
 

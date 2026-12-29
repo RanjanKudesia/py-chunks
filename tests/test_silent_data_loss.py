@@ -1,4 +1,4 @@
-"""Regressions for the L-lane defects fixed 2026-08-16 (L4, L5, L6, L14).
+"""Regressions for silent data loss.
 
 Each of these was a *silent* data loss — the call succeeded and returned
 plausible output with something missing — which is the hardest kind to notice.
@@ -31,7 +31,7 @@ def joined(path, **kw):
 
 
 @pytest.mark.skipif(not TEST_FILES.is_dir(), reason="fixture corpus absent")
-class TestL4EmailAddressesSurvive:
+class TestEmailAddressesSurvive:
     """`<addr@host>` is a CommonMark *autolink*, not raw inline HTML.
 
     Treating it as a tag deleted every angle-bracketed address from chunk
@@ -65,7 +65,7 @@ class TestL4EmailAddressesSurvive:
         assert "bbb@ddd.com" in joined(f)
 
 
-class TestL4RawHtmlStillStripped:
+class TestRawHtmlStillStripped:
     """The other half: `.md` must keep its CommonMark behaviour."""
 
     def test_tags_go_but_their_text_stays(self, tmp_path):
@@ -84,7 +84,7 @@ class TestL4RawHtmlStillStripped:
 
 
 @pytest.mark.skipif(not TEST_FILES.is_dir(), reason="fixture corpus absent")
-class TestL5ImagesDoNotEatProse:
+class TestImagesDoNotEatProse:
     """`list_images=True` must not change the text chunks.
 
     Images anchored outside any heading lost their element text entirely,
@@ -119,7 +119,7 @@ class TestL5ImagesDoNotEatProse:
         assert self._prose(f, False) == self._prose(f, True)
 
 
-class TestL6EntitiesAreNotSpaced:
+class TestEntitiesAreNotSpaced:
     """A `&amp;` splits one `<a:t>` into several XML events.
 
     Space-joining them turned `AT&amp;T` into `AT & T` in `get_markdown` while
@@ -174,7 +174,7 @@ class TestL6EntitiesAreNotSpaced:
 
 
 @pytest.mark.skipif(not TEST_FILES.is_dir(), reason="fixture corpus absent")
-class TestL14EpubStillChunks:
+class TestEpubStillChunks:
     """epub stopped swallowing per-chapter failures, so an empty chapter must
     still be *empty* rather than an error — otherwise a legitimate image-only
     cover page would abort the whole book."""

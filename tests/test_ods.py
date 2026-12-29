@@ -118,7 +118,7 @@ def test_markdown_with_images():
 
 
 def test_ods_named_ranges_are_surfaced():
-    """Audit F1: ODF `table:named-range` must populate named_tables metadata,
+    """ODF `table:named-range` must populate named_tables metadata,
     consistent with how xlsx surfaces named tables."""
     match = [f for f in ODS if f.name == "phpspreadsheet_DefinedNames.ods"]
     require(match)
@@ -130,7 +130,7 @@ def test_ods_named_ranges_are_surfaced():
 
 
 def test_merge_only_sheet_not_dropped():
-    """Audit F2: a sheet whose only content is consumed as a header (single
+    """A sheet whose only content is consumed as a header (single
     merged title cell) must not silently chunk to zero."""
     match = [f for f in ODS if f.name == "phpspreadsheet_MergeRangeTest.ods"]
     require(match)

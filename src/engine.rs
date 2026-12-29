@@ -84,8 +84,7 @@ where
 ///
 /// Each chunk is converted to a Python `dict` **when it is asked for**, not up
 /// front. On a 5,000-page PDF that is the difference between handing the caller
-/// 71,111 dicts before the first one is read and building them one at a time
-/// (TECH_DEBT #55).
+/// 71,111 dicts before the first one is read and building them one at a time.
 ///
 /// The source is either a finished `Vec` — for formats whose engine has to
 /// parse everything before any chunk is correct — or a live engine iterator, so

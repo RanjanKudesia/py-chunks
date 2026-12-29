@@ -7,7 +7,7 @@ The original ladder was paragraph -> sentence -> ``str.split()``. For text with
 no whitespace — CJK prose, long URLs, base64, minified code — ``str.split()``
 returns the whole run as one piece, so ``oversize="split"`` silently emitted it
 OVER BUDGET: 440 tokens of Japanese came back as one 440-token "chunk" against
-a budget of 128, with no warning (the gap review's G-A). This module is the
+a budget of 128, with no warning. This module is the
 floor that cannot fail: a character-level split, sized by bisection against
 the caller's own counter, that always makes progress.
 """

@@ -1,10 +1,10 @@
 name: CI
 
-# Tier 1 of the two-tier plan (TECH_DEBT X1): build the extension, lint, and run
+# The fast checks: build the extension, lint, and run
 # every test that does not need the ~340 MB fixture corpus, on each PR and push.
 #
 # The corpus lives at <workspace>/test_files, outside this repo. Its absence
-# makes fixture tests SKIP rather than fail (CLAUDE.md §1 calls this out as a
+# makes fixture tests SKIP rather than fail (a
 # quiet breakage), so the "assert the suite really ran" step below fails the job
 # if the collected count collapses — a green tick on an empty run is worse than
 # a red one.

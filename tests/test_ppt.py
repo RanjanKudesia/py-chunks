@@ -51,7 +51,7 @@ def test_all_modes_produce_chunks(fp, mode):
 
 @pytest.mark.parametrize("fp", PPT_FILES, ids=lambda p: p.name)
 def test_metadata_is_slide_aware(fp):
-    """A deck describes itself in presentation vocabulary (TECH_DEBT #18).
+    """A deck describes itself in presentation vocabulary.
 
     This test previously asserted that `.ppt` metadata matched `.doc`'s
     exactly, with `page_number` always None — codifying the defect rather than
@@ -71,7 +71,7 @@ def test_metadata_is_slide_aware(fp):
         "slide_number",
         "slide_title",
         # Slide titles are headings to the shared builders, so a deck gets the
-        # same section trail `.doc` gained in TECH_DEBT #12.
+        # same section trail `.doc` has.
         "section_heading",
         "section_heading_level",
         "heading_path",
