@@ -9,6 +9,29 @@ summarised only by their tags.
 
 ## [Unreleased]
 
+Chunk text and boundaries change in many formats, so re-index your documents.
+
+### Changed
+- Invalid mode arguments raise `ValueError` with the engine's messages, the same in
+  py-chunks and js-chunks. A mode ignores the arguments it does not read; CSV,
+  TSV and spreadsheets read `sentences_per_chunk` in every mode.
+- `fit_tokens` keeps the source text's line breaks, repeats table headers and keeps
+  code fenced.
+- Engine changes by format: an embedded Outlook message is written with a
+  `**Subject:**` label, its recipients and its own attachments, not headings;
+  OpenDocument comments, headers and footers are annotations, with
+  `header_text` / `footer_text` in default and structural metadata; in CSV and
+  other delimited files an opening quote with no closing quote at the end of
+  the field is plain text (valid RFC 4180 files are read as before);
+  `header_row` holds at most 1,024 column names and `col_count` the real number.
+- The full list: https://www.chunkengine.dev/docs/changelog
+
+### Security
+- URLs are downloaded only over http and https, from public addresses, with a
+  size limit and checked redirects.
+- HTML images are read only from the HTML file's folder. Files that unpack to
+  too much are refused.
+
 ## [0.7.1] - 2026-12-22
 
 No change to this package's behaviour or output. Released with `rs-chunks`
