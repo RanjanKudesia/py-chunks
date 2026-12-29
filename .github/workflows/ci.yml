@@ -38,6 +38,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # The build copies PDFium from here; without it a cached build fails.
+          key: pdfium
+          cache-directories: ~/.cache/pdfium-rs
 
       - name: Install tooling
         run: python -m pip install --upgrade pip maturin pytest pylint openpyxl
