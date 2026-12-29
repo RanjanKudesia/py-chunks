@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Seeded 2026-08 from the git history for 0.4.5 → 0.6.0; earlier releases are
 summarised only by their tags.
 
-## [Unreleased]
+## [0.8.0] - 2026-12-29
 
 Chunk text and boundaries change in many formats, so re-index your documents.
 Spreadsheet numbers now read as shown; the stored number is in the JSON `value`.
