@@ -246,6 +246,12 @@ class TestSourceWhitespaceIsKept:
         ]
         assert parts_of("one two.\n\nthree four.", 3, overlap=1)[1] == "two.\n\nthree four."
 
+    def test_a_whole_float_overlap_is_a_token_count(self):
+        text = "one two three. four five six."
+        assert parts_of(text, 4, overlap=1.0) == parts_of(text, 4, overlap=1)
+        with pytest.raises(ValueError):
+            fit_tokens([chunk(text)], words, 4, overlap=1.5)
+
     def test_overlap_starts_at_a_word(self):
         out = parts_of("alphabet soup is warm. bread is good.", 24, counter=len, overlap=8)
         assert all(p.split()[0] in "alphabet soup is warm. bread good.".split() for p in out)

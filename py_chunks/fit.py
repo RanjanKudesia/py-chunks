@@ -166,7 +166,8 @@ def fit_tokens(  # pylint: disable=too-many-arguments,too-many-positional-argume
             ``oversize="split"`` can no longer silently emit an indivisible
             run over budget.
         overlap: tokens shared between consecutive PARTS OF A SPLIT CHUNK —
-            an ``int`` token count or a fraction ``0 < f < 1`` of `budget`.
+            a token count (``int``, or a whole float >= 1) or a fraction
+            ``0 < f < 1`` of `budget`.
             Deliberately scoped to within one engine chunk: overlapping across
             two chunks would smear their metadata and structural boundaries.
             The repeated tail starts at a word boundary (any character in
@@ -227,10 +228,13 @@ def fit_tokens(  # pylint: disable=too-many-arguments,too-many-positional-argume
 
 
 def _resolve_overlap(overlap: int | float, budget: int) -> int:
-    """An ``int`` token count, or a fraction of the budget; always < budget."""
+    """A token count, or a fraction of the budget; always < budget.
+
+    A whole float >= 1 is a count, as in ``js-chunks``, where 1.0 is 1.
+    """
     if isinstance(overlap, bool) or overlap < 0:
         raise ValueError(f"overlap must be >= 0, got {overlap!r}")
-    if isinstance(overlap, float):
+    if isinstance(overlap, float) and not (overlap >= 1 and overlap.is_integer()):
         if not 0 <= overlap < 1:
             raise ValueError("a fractional overlap must satisfy 0 <= overlap < 1")
         overlap = int(budget * overlap)
