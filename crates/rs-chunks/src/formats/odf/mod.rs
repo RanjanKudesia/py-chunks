@@ -268,7 +268,9 @@ struct File {
     /// The body.
     loaded: Loaded,
     /// What the chunk modes read where list numbers make it differ.
-    marked: Option<Loaded>,
+    chunked: Option<Loaded>,
+    /// The markdown with those numbers marked, for the JSON to take out.
+    marked: Option<String>,
     changes: At<crate::document::Revision>,
     comments: At<Comment>,
     /// A presentation's pictures, slide by slide.
@@ -283,12 +285,20 @@ struct File {
 
 impl File {
     fn chunked(&self) -> &Loaded {
-        self.marked.as_ref().unwrap_or(&self.loaded)
+        self.chunked.as_ref().unwrap_or(&self.loaded)
     }
 
     /// The document's blocks, with their pages.
     fn document(&self) -> Document {
-        let mut doc = crate::formats::pipeline_json::document("odt", self.chunked(), &[]);
+        let marked = self.marked.as_ref().map(|markdown| Loaded {
+            markdown: markdown.clone(),
+            images: Default::default(),
+            metadata: self.loaded.metadata.clone(),
+            records: None,
+            ids: Default::default(),
+        });
+        let loaded = marked.as_ref().unwrap_or(&self.loaded);
+        let mut doc = crate::formats::pipeline_json::document("odt", loaded, &[]);
         crate::formats::pipeline_json::unmark(&mut doc);
         let (breaks, end) = &self.breaks;
         crate::formats::pipeline_json::set_pages(&mut doc, &self.loaded.markdown, breaks, *end);
@@ -355,8 +365,8 @@ fn load_tracked(bytes: &[u8], filename: &str) -> Result<File> {
             "source_type": "odp", "title": title, "creator": creator, "slide_count": slide_count,
         }),
     };
-    let marked = found.marked.map(|markdown| Loaded {
-        markdown,
+    let chunked = found.marked.as_deref().map(|markdown| Loaded {
+        markdown: crate::list_number::show_headings(markdown).into_owned(),
         images: container.images.clone(),
         metadata: metadata.clone(),
         records: None,
@@ -377,7 +387,8 @@ fn load_tracked(bytes: &[u8], filename: &str) -> Result<File> {
     };
     Ok(File {
         loaded,
-        marked,
+        chunked,
+        marked: found.marked,
         changes,
         comments: found.comments,
         shown: found.shown,

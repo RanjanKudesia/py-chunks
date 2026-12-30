@@ -26,6 +26,10 @@ struct Level {
     display: usize,
     /// `aa`, `bb` rather than `aa`, `ab`.
     sync: bool,
+    /// `Section %1%.%2%`: the whole number, in place of the affixes.
+    template: Option<String>,
+    /// Letters and Roman numerals show as digits.
+    legal: bool,
 }
 
 impl Level {
@@ -39,7 +43,13 @@ impl Level {
             "A" => letter.to_ascii_uppercase(),
             "i" => roman(n),
             "I" => roman(n).to_ascii_uppercase(),
-            _ => return None,
+            // `01, 02, 03, ...`
+            f => {
+                let first = f.split(',').next().unwrap_or_default();
+                let zeros = first.strip_suffix('1')?;
+                let padded = (1..=4).contains(&zeros.len()) && zeros.bytes().all(|b| b == b'0');
+                padded.then(|| format!("{n:0width$}", width = first.len()))?
+            }
         })
     }
 }
@@ -60,8 +70,28 @@ pub(super) struct Item {
     pub marker: Option<String>,
 }
 
+/// What a `text:h` says of its own count.
+#[derive(Default, Clone, Copy)]
+pub(super) struct HeadingCount {
+    pub header: bool,
+    pub restart: bool,
+    pub start: Option<u32>,
+}
+
+/// Whether the outline style numbers any level: most name one and number none.
+pub(super) fn outline_numbered(styles: &str) -> bool {
+    styles.split("outline-level-style ").skip(1).any(|rest| {
+        let tag = rest.split('>').next().unwrap_or(rest);
+        let empty = tag.contains("num-format=\"\"") || tag.contains("num-format=''");
+        tag.contains("num-format=") && !empty
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Lists {
+    /// `text:outline-style`'s name, and where its headings stand.
+    outline: Option<String>,
+    outline_counts: Counts,
     /// Style name -> its levels, `None` where one is not numbered.
     styles: HashMap<String, Vec<Option<Level>>>,
     /// The style the levels being read belong to.
@@ -94,7 +124,7 @@ impl Lists {
     /// [`Self::style`] as the walk meets them, and replace these.
     pub(super) fn read(&mut self, xml: &str) {
         // A part without a numbered level changes nothing: not worth a parse.
-        if !xml.contains("list-level-style-number") {
+        if !xml.contains("list-level-style-number") && !outline_numbered(xml) {
             return;
         }
         let mut reader = quick_xml::Reader::from_str(xml);
@@ -110,13 +140,16 @@ impl Lists {
     /// An element that may be a list style or one of its numbered levels.
     pub(super) fn style(&mut self, e: &BytesStart) {
         match local(e.name().as_ref()) {
-            b"list-style" => {
+            name @ (b"list-style" | b"outline-style") => {
                 self.style = attr(e, b"style:name");
+                if name == b"outline-style" {
+                    self.outline = self.style.clone();
+                }
                 if let Some(name) = &self.style {
                     self.styles.insert(name.clone(), vec![None; LEVELS]);
                 }
             }
-            b"list-level-style-number" => {
+            b"list-level-style-number" | b"outline-level-style" => {
                 let level = attr(e, b"text:level").and_then(|v| v.parse::<usize>().ok());
                 let format = attr(e, b"style:num-format").unwrap_or_default();
                 let slot = self
@@ -136,6 +169,9 @@ impl Lists {
                     start: start_value(e).unwrap_or(1),
                     display: display.unwrap_or(1),
                     sync: attr(e, b"style:num-letter-sync").is_some_and(|v| v == "true"),
+                    template: attr(e, b"style:num-list-format")
+                        .filter(|t| t.len() <= MAX_NUMBER_BYTES),
+                    legal: attr(e, b"loext:is-legal").is_some_and(|v| v == "true"),
                 });
             }
             _ => {}
@@ -224,7 +260,7 @@ impl Lists {
         let (Some(levels), Some(level)) = (levels, level) else {
             return plain;
         };
-        let marker = first.and_then(|_| self.marker(levels, level, at));
+        let marker = first.and_then(|_| marker(levels, level, at, &self.counts));
         Item {
             ordered: true,
             number: self.counts[at],
@@ -232,22 +268,55 @@ impl Lists {
         }
     }
 
-    fn marker(&self, levels: &[Option<Level>], level: &Level, at: usize) -> Option<String> {
-        level.count(1)?;
-        let from = (at + 1).saturating_sub(level.display.max(1));
-        let parts: Vec<String> = (from..=at)
-            .filter_map(|k| {
-                let shown = levels[k].as_ref()?;
-                shown.count(self.counts[k].unwrap_or(shown.start))
-            })
-            .collect();
-        let mut marker = format!("{}{}{}", level.prefix, parts.join("."), level.suffix);
-        marker = crate::list_number::own_text(&marker).replace(['\n', '\r'], "");
-        let mut end = marker.len().min(MAX_NUMBER_BYTES);
-        while !marker.is_char_boundary(end) {
-            end -= 1;
+    /// A heading outside any list, at outline level `level` (from 1): the
+    /// number the outline style gives it.
+    pub(super) fn heading(&mut self, level: u8, count: HeadingCount) -> Option<String> {
+        let levels = self.outline.as_ref().and_then(|n| self.styles.get(n))?;
+        if count.header {
+            return None;
         }
-        let marker = marker[..end].trim();
-        (!marker.is_empty()).then(|| marker.to_string())
+        let at = usize::from(level.max(1) - 1).min(LEVELS - 1);
+        self.outline_counts[at + 1..].fill(None);
+        let level = levels[at].as_ref()?;
+        let next = self.outline_counts[at].map(|n| n.saturating_add(1));
+        let start = match count.restart {
+            true => Some(count.start.unwrap_or(level.start)),
+            false => next,
+        };
+        self.outline_counts[at] = Some(start.unwrap_or(level.start));
+        marker(levels, level, at, &self.outline_counts)
     }
+}
+
+fn marker(levels: &[Option<Level>], level: &Level, at: usize, counts: &Counts) -> Option<String> {
+    level.count(1)?;
+    let shown = |k: usize| {
+        let shown = levels[k].as_ref()?;
+        let n = counts[k].unwrap_or(shown.start);
+        match level.legal && !shown.format.starts_with('0') {
+            true => Some(n.to_string()),
+            false => shown.count(n),
+        }
+    };
+    let mut marker = match &level.template {
+        Some(template) => (0..=at).fold(template.clone(), |out, k| {
+            let place = format!("%{}%", k + 1);
+            match out.contains(&place) {
+                true => out.replace(&place, &shown(k).unwrap_or_default()),
+                false => out,
+            }
+        }),
+        None => {
+            let from = (at + 1).saturating_sub(level.display.max(1));
+            let parts: Vec<String> = (from..=at).filter_map(shown).collect();
+            format!("{}{}{}", level.prefix, parts.join("."), level.suffix)
+        }
+    };
+    marker = crate::list_number::own_text(&marker).replace(['\n', '\r'], "");
+    let mut end = marker.len().min(MAX_NUMBER_BYTES);
+    while !marker.is_char_boundary(end) {
+        end -= 1;
+    }
+    let marker = marker[..end].trim();
+    (!marker.is_empty()).then(|| marker.to_string())
 }

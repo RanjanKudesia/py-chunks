@@ -16,7 +16,7 @@ use crate::formats::md::origins::ink;
 
 use super::encoding::{codepage_to_encoding, detect_ansicpg};
 use super::fonts::{self, Fonts};
-use super::lists::marker_for;
+use super::lists::{marker_for, painted_number};
 use super::meta::{extract_author, extract_title};
 use super::styles::{self, HeadingStyles};
 use super::writer::{Fmt, Out};
@@ -425,11 +425,9 @@ fn hyperlink_target(args: &str) -> Option<String> {
 /// Close a `\listtext` group: its glyph becomes a markdown marker.
 fn end_listtext(ctx: &mut Ctx) {
     let (marker, number) = marker_for(&ctx.listtext);
+    ctx.out.set_heading_number(painted_number(&ctx.listtext));
     ctx.listtext.clear();
-    // A heading prefix already queued for this paragraph wins over a marker.
-    if !ctx.out.has_line_prefix() {
-        ctx.out.set_item_prefix(marker, number);
-    }
+    ctx.out.set_item_prefix(marker, number);
 }
 
 /// Whether a `\*` here is the first thing in its group. Anywhere else it marks

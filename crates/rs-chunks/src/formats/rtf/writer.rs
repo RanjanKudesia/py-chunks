@@ -11,7 +11,9 @@ use std::borrow::Cow;
 use crate::formats::md::common::is_list_item_line;
 use crate::formats::md::inline::{escape_block_start, mark, settle};
 use crate::formats::md::origins::ink;
-use crate::list_number::{mark as mark_number, mark_item, own_line, split_mark, unnumbered};
+use crate::list_number::{
+    mark as mark_number, mark_item, own_line, show_headings, split_mark, unnumbered,
+};
 
 /// Character formatting carried by a run.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -42,10 +44,16 @@ pub struct Out {
     open: Fmt,
     /// Byte index in `text` just past the open markers.
     open_pos: usize,
-    /// Emitted at the next line start, before any visible text.
+    /// A heading's marker, emitted at the next line start before any visible
+    /// text.
     prefix: Option<String>,
-    /// The number of the list item that prefix starts.
-    number: Option<String>,
+    /// A list item's marker and number, emitted there unless a heading's is.
+    /// Apart from `prefix`: `\listtext` comes before the `\pard` that ends the
+    /// heading above it.
+    item: Option<(String, Option<String>)>,
+    /// The number painted for this paragraph, shown if it is a heading. It
+    /// lasts until the paragraph's first text, whichever prefix gets there.
+    heading_number: Option<String>,
     /// Byte index in `text` where an open link's label begins.
     link_label_start: Option<usize>,
     /// Where the document's own text starts on the current line.
@@ -55,24 +63,21 @@ pub struct Out {
 }
 
 impl Out {
-    /// Queue a heading marker or list marker for the current paragraph. Replaces
-    /// any prefix not yet emitted.
+    /// Queue a heading marker for the current paragraph.
     pub fn set_line_prefix(&mut self, prefix: String) {
         self.prefix = Some(prefix);
-        self.number = None;
     }
 
     /// Queue a list marker whose line chunk text starts with `number`.
     pub fn set_item_prefix(&mut self, prefix: String, number: Option<String>) {
-        self.prefix = Some(prefix);
-        self.number = number;
+        self.item = Some((prefix, number));
     }
 
-    pub fn has_line_prefix(&self) -> bool {
-        self.prefix.is_some()
+    pub fn set_heading_number(&mut self, number: Option<String>) {
+        self.heading_number = number;
     }
 
-    /// Drop a prefix queued but not yet emitted.
+    /// Drop a heading marker queued but not yet emitted.
     pub fn clear_line_prefix(&mut self) {
         self.prefix = None;
     }
@@ -161,6 +166,8 @@ impl Out {
     pub fn open_row(&mut self) {
         self.end_text();
         self.prefix = None;
+        self.item = None;
+        self.heading_number = None;
         if !self.ends_with_newline() {
             self.text.push('\n');
         }
@@ -181,6 +188,8 @@ impl Out {
     pub fn break_line(&mut self) {
         self.end_text();
         self.prefix = None;
+        self.item = None;
+        self.heading_number = None;
         self.text.push('\n');
     }
 
@@ -219,12 +228,12 @@ impl Out {
             .breaks
             .iter()
             .map(|&at| {
-                inked += ink(&settle(&unnumbered(&self.text[from..at])));
+                inked += ink(&settle(&unnumbered(&show_headings(&self.text[from..at]))));
                 from = at;
                 inked
             })
             .collect();
-        let text = normalize(&settle(&unnumbered(&self.text)));
+        let text = normalize(&settle(&unnumbered(&show_headings(&self.text))));
         if split_mark(&self.text).is_none() {
             return (text, None, breaks);
         }
@@ -243,6 +252,9 @@ impl Out {
                     list = false;
                 }
                 blank = line.is_empty();
+                if marked.starts_with('#') && split_mark(marked).is_some() {
+                    return marked.to_string();
+                }
                 split_mark(marked)
                     .and_then(|(_, number, _)| mark_item(line, number))
                     .or_else(|| list.then(|| own_line(line)).flatten())
@@ -267,7 +279,10 @@ impl Out {
     }
 
     fn flush_prefix(&mut self) {
-        let Some(prefix) = self.prefix.take() else {
+        let heading_number = self.heading_number.take();
+        let item = self.item.take();
+        let heading = self.prefix.take().map(|p| (p, heading_number));
+        let Some((prefix, number)) = heading.or(item) else {
             return;
         };
         self.close_span();
@@ -275,7 +290,7 @@ impl Out {
             self.text.push('\n');
         }
         self.text.push_str(&prefix);
-        if let Some(number) = self.number.take() {
+        if let Some(number) = number {
             self.text.push_str(&mark_number(&number, ""));
         }
     }
