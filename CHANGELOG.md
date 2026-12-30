@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Seeded 2026-08 from the git history for 0.4.5 → 0.6.0; earlier releases are
 summarised only by their tags.
 
+## [Unreleased]
+
+### Changed
+
+- Office files are read faster, with the same output: most parts of a file are now
+  unpacked and parsed once, where they were read again for each feature. Compared
+  with 0.8.3, a typical `.xls` takes a third less time, `.docx`, `.docm`, `.xlsm`
+  and `.xltm` a quarter less, `.odt` a fifth less and `.xlsx` a sixth less.
+  Markdown from `.csv` takes about a third of the time it did.
+
 ## [0.8.3] - 2026-12-31
 
 Chunk text changes for `.doc` and `.ppt` files with numbered lists or headings, so
