@@ -684,7 +684,7 @@ checksum = "e0c5ccf5294c6ccd63a74f1565028353830a9c2f5eb0c682c355c471726a6e3f"
 
 [[package]]
 name = "py_chunks"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "liteparse-pdfium-sys",
  "pyo3",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "rs-chunks"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64",
  "calamine",
