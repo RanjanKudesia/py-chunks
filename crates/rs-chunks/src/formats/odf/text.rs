@@ -260,6 +260,8 @@ impl Walker {
             return;
         }
         if let Some(lvl) = level {
+            // Nothing after a heading is under an item before it.
+            self.list = MdList::default();
             let hashes = "#".repeat((lvl as usize).clamp(1, 6));
             let number = outline.or_else(|| item.and_then(|i| i.marker));
             if let Some(number) = number {
@@ -274,7 +276,9 @@ impl Walker {
                 item.map_or((false, None, None), |i| (i.ordered, i.number, i.marker));
             let level = self.list_depth.min(u8::MAX as usize) as u8 - 1;
             let content = escape_block_start(&content);
-            let line = self.list.line(0, level, ordered, number, &content);
+            let line = self
+                .list
+                .line(0, level, ordered, number, marker.as_deref(), &content);
             if ordered {
                 let number = marker.unwrap_or_default();
                 self.numbers.push((self.blocks.len(), number));
@@ -304,6 +308,7 @@ impl Walker {
         if let Some(parent) = self.tables.last_mut() {
             let inline = rows
                 .iter()
+                .filter(|r| r.iter().any(|c| !c.trim().is_empty()))
                 .map(|r| r.join(" | "))
                 .collect::<Vec<_>>()
                 .join("; ");
@@ -411,6 +416,7 @@ impl Walker {
 
     fn start_slide(&mut self) {
         self.slide_count += 1;
+        self.list = MdList::default();
         self.blocks.push(format!("## Slide {}", self.slide_count));
     }
 
@@ -800,6 +806,9 @@ pub(super) fn walk(
                         "ODF content.xml ends with {depth} unclosed element(s) \
                          at byte {pos}: the document is truncated"
                     ));
+                }
+                if !crate::text_encoding::root_closes(content_xml.as_bytes()) {
+                    return Err("the main document part is broken: content.xml is not XML".into());
                 }
                 break;
             }

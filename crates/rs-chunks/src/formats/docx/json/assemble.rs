@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use crate::document::{Block, Common, Control, ListItem, Location, Span};
+use crate::formats::md::list::MarkerValues;
 
 use super::super::block_model::{docx_heading_level, DocxBlock, DocxBlockKind};
 use super::super::rich::{Rich, RichSpan};
@@ -62,11 +63,18 @@ fn text_and_spans(rich: Option<&Rich>, fallback: &str, ctx: &Ctx) -> (String, Ve
         // own); its text is the importer's markdown, reported as-is.
         return (fallback.trim().to_string(), Vec::new());
     }
-    if let Some(first) = spans.first_mut() {
-        first.text = first.text.trim_start().to_string();
+    // The spaces at each end may take more than one span.
+    for s in &mut spans {
+        s.text = s.text.trim_start().to_string();
+        if !s.text.is_empty() {
+            break;
+        }
     }
-    if let Some(last) = spans.last_mut() {
-        last.text = last.text.trim_end().to_string();
+    for s in spans.iter_mut().rev() {
+        s.text = s.text.trim_end().to_string();
+        if !s.text.is_empty() {
+            break;
+        }
     }
     spans.retain(|s| !s.text.is_empty());
     let text: String = spans.iter().map(|s| s.text.as_str()).collect();
@@ -125,6 +133,7 @@ pub(super) fn build(blocks: &[DocxBlock], ctx: &Ctx) -> (Vec<Block>, Anchors) {
     let mut out: Vec<Block> = Vec::new();
     let mut anchors = Anchors::new();
     let mut next_id = 0usize;
+    let mut values = MarkerValues::default();
     let mut section = 1u32;
     // Text-box content collects here and is flushed as one text_box block.
     // Its id is reserved when the box opens, so ids follow reading order.
@@ -157,8 +166,11 @@ pub(super) fn build(blocks: &[DocxBlock], ctx: &Ctx) -> (Vec<Block>, Anchors) {
         let page = b.page;
         let target = if in_box { &mut boxed } else { &mut out };
 
+        if b.chart.as_ref().is_some_and(|c| c.follows) {
+            continue;
+        }
         match b.kind {
-            DocxBlockKind::Table => {
+            _ if b.chart.is_some() => {
                 if let Some(c) = &b.chart {
                     // After a section-ending paragraph, but of its section.
                     let section = section - u32::from(c.ends_section && !in_box);
@@ -170,17 +182,19 @@ pub(super) fn build(blocks: &[DocxBlock], ctx: &Ctx) -> (Vec<Block>, Anchors) {
                     let drawing = place(id(), section, page, &path, ctx);
                     anchors.insert(idx, drawing.id);
                     let mut inner = Vec::new();
-                    if let Some(title) = &c.title {
+                    for text in &c.texts {
                         inner.push(Block::Paragraph {
                             common: place(id(), section, page, &path, ctx),
-                            text: title.clone(),
+                            text: text.clone(),
                             spans: Vec::new(),
                         });
                     }
-                    inner.push(Block::Table {
-                        common: place(id(), section, page, &path, ctx),
-                        rows: c.rows.clone(),
-                    });
+                    if !c.rows.is_empty() {
+                        inner.push(Block::Table {
+                            common: place(id(), section, page, &path, ctx),
+                            rows: c.rows.clone(),
+                        });
+                    }
                     target.push(Block::Drawing {
                         common: drawing,
                         alt: c.alt.clone().filter(|a| !a.trim().is_empty()),
@@ -188,7 +202,10 @@ pub(super) fn build(blocks: &[DocxBlock], ctx: &Ctx) -> (Vec<Block>, Anchors) {
                         blocks: inner,
                         shape: false,
                     });
-                } else if let Some(t) = rich.and_then(|r| r.table.as_ref()) {
+                }
+            }
+            DocxBlockKind::Table => {
+                if let Some(t) = rich.and_then(|r| r.table.as_ref()) {
                     anchors.insert(idx, next_id);
                     // Ids for everything it could nest, used or not (a cell
                     // covered by a merge nests nothing here), so the chunk
@@ -210,10 +227,10 @@ pub(super) fn build(blocks: &[DocxBlock], ctx: &Ctx) -> (Vec<Block>, Anchors) {
             DocxBlockKind::Paragraph => {
                 let (text, spans) = text_and_spans(rich, &b.text, ctx);
                 let level = docx_heading_level(b.heading_style.as_deref(), b.outline_level);
-                if !text.is_empty() {
+                if !text.is_empty() || b.kept_bare() {
                     let id = next_id;
                     anchors.insert(idx, id);
-                    if let Some(level) = level {
+                    if let Some(level) = level.filter(|_| !text.is_empty()) {
                         if !in_box {
                             while outline.last().is_some_and(|&(l, _)| l >= level) {
                                 outline.pop();
@@ -237,9 +254,11 @@ pub(super) fn build(blocks: &[DocxBlock], ctx: &Ctx) -> (Vec<Block>, Anchors) {
                         let lvl = b.list_level;
                         let marker = b.number.as_ref().and_then(|n| n.marker.clone());
                         let ordered = b.number.as_ref().is_some_and(|n| n.ordered);
+                        let value = b.number.as_ref().and_then(|n| n.value);
                         let mut item = ListItem {
                             level: lvl as u32,
                             text,
+                            number: values.said(lvl, marker.as_deref(), value),
                             marker,
                             spans,
                             common: c,
@@ -288,7 +307,7 @@ pub(super) fn build(blocks: &[DocxBlock], ctx: &Ctx) -> (Vec<Block>, Anchors) {
         // A heading with no text is no `heading` block: its first picture
         // carries the level and style, so the section it opens survives.
         let mut bare = docx_heading_level(b.heading_style.as_deref(), b.outline_level)
-            .filter(|_| !anchors.contains_key(&idx));
+            .filter(|_| b.text.trim().is_empty() || !anchors.contains_key(&idx));
         let mut media = |id: usize, paragraph: Option<usize>| {
             let level = bare.take();
             Common {

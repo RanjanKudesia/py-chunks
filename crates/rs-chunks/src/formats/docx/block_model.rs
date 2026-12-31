@@ -111,6 +111,19 @@ impl ListNumber {
 }
 
 impl DocxBlock {
+    /// A list item whose only content is what it shows: it keeps its place in
+    /// the list, so the JSON has it too, with no text.
+    pub fn bare_item(&self) -> bool {
+        self.is_list
+            && self.has_drawing
+            && docx_heading_level(self.heading_style.as_deref(), self.outline_level).is_none()
+    }
+
+    /// Whether the JSON has this block though it may have no text.
+    pub fn kept_bare(&self) -> bool {
+        self.bare_item() || !(self.footnote_refs.is_empty() && self.endnote_refs.is_empty())
+    }
+
     /// The number a heading or a list item's first line starts with. `None`
     /// for a bullet and a soft-line continuation.
     pub fn shown_number(&self) -> Option<&str> {
@@ -199,11 +212,6 @@ pub(super) struct DocxBlock {
     /// up the list format (ordered vs bullet) in `word/numbering.xml`.
     /// `None` for non-list paragraphs and table blocks.
     pub num_id: Option<u32>,
-    /// Hyperlinks in this paragraph: `(anchor_text, r:id)` pairs in document
-    /// order. The `r:id` value is resolved to a URL against
-    /// `word/_rels/document.xml.rels` by the markdown serialiser.
-    /// Empty for table blocks and paragraphs with no `<w:hyperlink>`.
-    pub hyperlinks: Vec<(String, String)>,
     /// `r:id` of a `<w:altChunk>` (ECMA-376 §17.17.2.1) standing at this
     /// block's position.
     ///
@@ -262,8 +270,10 @@ pub(super) struct DocxBlock {
     pub hidden: bool,
 }
 
-/// A chart referenced by a `<c:chart r:id>`; `block_api::resolve_charts` fills
-/// `title` and `rows` from its part, or drops the block when it has no data.
+/// A chart (`<c:chart r:id>`) or SmartArt (`<dgm:relIds r:dm>`);
+/// `block_api::resolve_charts` fills `texts` and `rows` from its part, or drops
+/// the block when it holds neither. With rows the block is the chart's table;
+/// without, `texts` are paragraphs, one block each.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Chart {
     pub rid: String,
@@ -272,7 +282,10 @@ pub(super) struct Chart {
     /// That paragraph also ends its section.
     pub ends_section: bool,
     pub alt: Option<String>,
-    pub title: Option<String>,
+    /// Titles of a chart, or the text of a diagram.
+    pub texts: Vec<String>,
+    /// A later paragraph of the drawing the block before started.
+    pub follows: bool,
     pub rows: Vec<crate::document::Row>,
 }
 
@@ -296,7 +309,6 @@ impl DocxBlock {
             endnote_refs: Vec::new(),
             notes: None,
             num_id: None,
-            hyperlinks: Vec::new(),
             alt_chunk_rid: None,
             continuation: false,
             number: None,
